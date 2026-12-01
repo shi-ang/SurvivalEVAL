@@ -2,11 +2,14 @@
 
 ## Unreleased
 
-### Bug fixes and behavior changes
+### Non-released bug fixes and behavior changes
 
 - Average the IPCW-D mean error over the full test set instead of over the
   observed events only, matching Eq. (5) of Qi et al. (2023). MAE/MSE were
   previously inflated by a factor of `n / n_events`, and RMSE was similarly affected.
+- Support fitted covariate-dependent censoring models for IPCW Brier/IBS,
+  time-dependent AUC, and IPCW-D through evaluator properties. See the
+  [conditional IPCW notebook](examples/Conditional_IPCW.ipynb).
 
 ## 2026-10-19: Version 0.9.0
 

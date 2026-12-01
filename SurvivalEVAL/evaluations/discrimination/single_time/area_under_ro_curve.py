@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+from collections.abc import Callable
+
 import numpy as np
 from sklearn.metrics import roc_auc_score
 
+from SurvivalEVAL.evaluations._censoring import _conditional_weight_predictor
+from SurvivalEVAL.evaluations.custom_types import CensoringFeatures, CensoringModel
 from SurvivalEVAL.evaluations.util import (
     _check_control_definition,
     _inverse_censoring_weights,
@@ -21,6 +25,9 @@ def auc(
     train_event_times: np.ndarray | None = None,
     train_event_indicators: np.ndarray | None = None,
     method: str = "Naive",
+    *,
+    censoring_model: CensoringModel | None = None,
+    test_features: CensoringFeatures | None = None,
 ) -> float:
     """
     Calculate cumulative/dynamic AUROC at a single target time.
@@ -45,13 +52,17 @@ def auc(
         Training outcomes for the IPCW censoring model.
     train_event_indicators : ndarray | None
         Binary training event indicators, required along
-        with training times when method is "IPCW" or "Uno".
+        with training times for reverse Kaplan–Meier IPCW.
     method : str
-        "Naive" (default), "IPCW", or "Uno", case-insensitive. IPCW assumes
-        independent censoring and fits reverse Kaplan-Meier on the training
-        outcomes. Cases receive weights 1/G(event_time-), using the left
-        limit to respect events-first ordering. For IPCW estimation, see [2]_.
+        "Naive" (default), "IPCW", or "Uno", case-insensitive. IPCW weights
+        cases by 1/G(event_time-) and controls by 1/G(target_time-).
+        Under marginal IPCW, the common control weight cancels in the AUROC.
+        For IPCW estimation, see [2]_.
         "Uno" is an alias of "IPCW".
+    censoring_model : CensoringModel | None
+        Fitted model for conditional IPCW. Defaults to reverse Kaplan–Meier.
+    test_features : ndarray | DataFrame | None
+        Row-aligned test covariates, required with a fitted censoring model.
 
     Returns
     -------
@@ -77,12 +88,14 @@ def auc(
     if predict_probs.shape != event_times.shape:
         raise ValueError("predict_probs must have one entry per observed subject.")
     target_time = _auc_target_time(target_time, event_times)
-    censoring_survival = _auc_censoring_survival(
+    sample_weights = _auc_sample_weights(
         event_times,
         target_time,
         train_event_times,
         train_event_indicators,
         ipcw,
+        censoring_model=censoring_model,
+        test_features=test_features,
     )
     score = _auc_at_time(
         1 - predict_probs,
@@ -91,7 +104,7 @@ def auc(
         target_time,
         1,
         include_competing,
-        censoring_survival,
+        sample_weights,
     )
     if np.isnan(score):
         raise ValueError(
@@ -110,6 +123,9 @@ def auc_cr_per_event(
     method: str = "Naive",
     event_of_interest: int = 1,
     control_definition: str = "NotCase",
+    *,
+    censoring_model: CensoringModel | None = None,
+    test_features: CensoringFeatures | None = None,
 ) -> float:
     """
     Calculate cumulative/dynamic AUROC for one competing-risk cause.
@@ -131,13 +147,12 @@ def auc_cr_per_event(
     target_time : float | None
         Finite, non-negative horizon. Defaults to the test median.
     train_event_times : ndarray | None
-        Training outcomes, required for IPCW.
+        Training outcomes for reverse Kaplan–Meier IPCW.
     train_event_indicators : ndarray | None
         Training cause labels. All positive labels are
         observed events when fitting the censoring distribution.
     method : str
-        "Naive" (default) or "IPCW", case-insensitive. IPCW assumes
-        independent censoring and fits reverse Kaplan-Meier on training [1]_.
+        "Naive" (default) or "IPCW", case-insensitive. See [1]_ for IPCW estimation.
     event_of_interest : int
         Positive integer cause label to evaluate.
     control_definition : str
@@ -145,6 +160,10 @@ def auc_cr_per_event(
         the target as controls; "EventFree" excludes them. Both include
         subjects observed after the target. These two definitions are described
         in [1]_. Names are case-insensitive.
+    censoring_model : CensoringModel | None
+        Fitted model for conditional IPCW. Defaults to reverse Kaplan–Meier.
+    test_features : ndarray | DataFrame | None
+        Row-aligned test covariates, required with a fitted censoring model.
 
     Returns
     -------
@@ -186,13 +205,15 @@ def auc_cr_per_event(
     ):
         raise ValueError("event_of_interest must be a positive integer cause label.")
     target_time = _auc_target_time(target_time, event_times)
-    censoring_survival = _auc_censoring_survival(
+    sample_weights = _auc_sample_weights(
         event_times,
         target_time,
         train_event_times,
         train_event_indicators,
         ipcw,
         competing_risks=True,
+        censoring_model=censoring_model,
+        test_features=test_features,
     )
     score = _auc_at_time(
         predict_probs,
@@ -201,7 +222,7 @@ def auc_cr_per_event(
         target_time,
         event_of_interest,
         include_competing,
-        censoring_survival,
+        sample_weights,
     )
     if np.isnan(score):
         raise ValueError(
@@ -221,6 +242,9 @@ def auc_cr(
     method: str = "Naive",
     control_definition: str = "NotCase",
     return_details: bool = False,
+    *,
+    censoring_model: CensoringModel | None = None,
+    test_features: CensoringFeatures | None = None,
 ) -> float | tuple[float, dict]:
     """
     Calculate the equal-weight mean of competing-risk AUCs across causes.
@@ -239,7 +263,7 @@ def auc_cr(
     target_time : float | None
         Finite, non-negative horizon. Defaults to the test median.
     train_event_times : ndarray | None
-        Training outcomes, required for IPCW.
+        Training outcomes for reverse Kaplan–Meier IPCW.
     train_event_indicators : ndarray | None
         Non-negative integer training cause labels.
     method : str
@@ -249,6 +273,10 @@ def auc_cr(
         See auc_cr_per_event for the control definitions and IPCW weights.
     return_details : bool
         Also return per_event_scores, keyed by cause label.
+    censoring_model : CensoringModel | None
+        Fitted model for conditional IPCW. Defaults to reverse Kaplan–Meier.
+    test_features : ndarray | DataFrame | None
+        Row-aligned test covariates, required with a fitted censoring model.
 
     Returns
     -------
@@ -261,7 +289,7 @@ def auc_cr(
     ------
     ValueError
         If inputs are invalid or required censoring survival is
-        nonfinite or nonpositive. IPCW fits one censoring model for all causes.
+        nonfinite or nonpositive. All causes share the same censoring model.
 
     References
     ----------
@@ -282,13 +310,15 @@ def auc_cr(
     if np.any(event_indicators > predict_probs.shape[1]):
         raise ValueError("Event labels must not exceed the number of predicted causes.")
     target_time = _auc_target_time(target_time, event_times)
-    censoring_survival = _auc_censoring_survival(
+    sample_weights = _auc_sample_weights(
         event_times,
         target_time,
         train_event_times,
         train_event_indicators,
         ipcw,
         competing_risks=True,
+        censoring_model=censoring_model,
+        test_features=test_features,
     )
     scores = {
         cause: _auc_at_time(
@@ -298,7 +328,7 @@ def auc_cr(
             target_time,
             cause,
             include_competing,
-            censoring_survival,
+            sample_weights,
         )
         for cause, probabilities in enumerate(predict_probs.T, start=1)
     }
@@ -362,7 +392,7 @@ def _auc_target_time(target_time: float | None, event_times: np.ndarray) -> floa
     return target_time
 
 
-def _auc_censoring_survival(
+def _auc_sample_weights(
     event_times: np.ndarray,
     target_time: float,
     train_event_times: np.ndarray | None,
@@ -370,42 +400,72 @@ def _auc_censoring_survival(
     ipcw: bool,
     *,
     competing_risks: bool = False,
-) -> np.ndarray | None:
+    censoring_model: CensoringModel | None = None,
+    test_features: CensoringFeatures | None = None,
+) -> Callable[[np.ndarray], np.ndarray] | None:
     """
-    Fit once and return G(min(observed_time, target_time)-), or None for Naive.
+    Prepare inverse probability of censoring weights for AUC at one horizon.
 
     Parameters
     ----------
     event_times : ndarray
         Observed event or censoring times, one per sample.
     target_time : float
-        Non-negative evaluation horizon; None selects the evaluator's default target time.
+        Non-negative evaluation horizon.
     train_event_times : ndarray | None
         Training event or censoring times used to estimate the censoring distribution.
     train_event_indicators : ndarray | None
         Training status labels, with 0 for censoring and positive labels for observed events.
     ipcw : bool
-        Whether to apply inverse probability of censoring weights estimated from the training outcomes.
+        Whether to apply inverse probability of censoring weights.
     competing_risks : bool
         Whether positive event labels may identify multiple competing causes.
+    censoring_model : CensoringModel | None
+        Fitted conditional censoring model. None selects reverse Kaplan–Meier.
+    test_features : ndarray | DataFrame | None
+        Covariate rows in test-outcome order, required with a fitted model.
 
     Returns
     -------
-    ndarray | None
-        G(min(event_times, target_time)-) for each sample, or None when IPCW is disabled.
+    callable or None
+        A function that takes a boolean mask of contributing test rows and
+        returns their weights in row order. Returns None when IPCW is disabled.
+
+    Notes
+    -----
+    Each row receives the inverse left-limit censoring survival at the
+    earlier of its observed time and the evaluation horizon. When no fitted
+    model is supplied, reverse Kaplan–Meier is fitted once on the training
+    outcomes. Conditional weights are computed as needed and reused across
+    causes at the same horizon.
     """
     if not ipcw:
         return None
-    if train_event_times is None or train_event_indicators is None:
-        raise ValueError(
-            "Training event times and indicators are required for IPCW AUROC."
+    query_times = np.minimum(event_times, target_time)
+    if censoring_model is None:
+        if train_event_times is None or train_event_indicators is None:
+            raise ValueError(
+                "Training event times and indicators are required for IPCW AUROC."
+            )
+        train_times, train_events = check_and_convert_event_data(
+            train_event_times, train_event_indicators, competing_risks=competing_risks
         )
-    train_times, train_events = check_and_convert_event_data(
-        train_event_times, train_event_indicators, competing_risks=competing_risks
+        km = KaplanMeier(train_times, train_events > 0, reverse=True)
+        probabilities = np.asarray(km.predict(query_times, side="left"))
+        return lambda known: _inverse_censoring_weights(probabilities[known])
+
+    predict_weights = _conditional_weight_predictor(
+        censoring_model, test_features, event_times.size
     )
-    return KaplanMeier(train_times, train_events > 0, reverse=True).predict(
-        np.minimum(event_times, target_time), side="left"
-    )
+    weights = np.full(event_times.size, np.nan)
+
+    def conditional_weights(known: np.ndarray) -> np.ndarray:
+        # A row has the same query time for every cause for which it contributes.
+        missing = np.flatnonzero(known & np.isnan(weights))
+        weights[missing] = predict_weights(missing, query_times[missing])
+        return weights[known]
+
+    return conditional_weights
 
 
 def _auc_at_time(
@@ -415,7 +475,7 @@ def _auc_at_time(
     target_time: float,
     event_of_interest: int,
     include_competing: bool,
-    censoring_survival: np.ndarray | None,
+    sample_weights: Callable[[np.ndarray], np.ndarray] | None,
 ) -> float:
     """
     Score validated outcomes; return NaN when either comparison class is absent.
@@ -434,8 +494,8 @@ def _auc_at_time(
         Positive cause label to evaluate; None requests the mean across all predicted causes.
     include_competing : bool
         Whether competing events at or before the horizon are included as controls.
-    censoring_survival : ndarray | None
-        Censoring survival at each contributing time; None requests unweighted comparisons.
+    sample_weights : callable or None
+        Returns censoring weights for a mask of contributing rows. None uses unweighted comparisons.
 
     Returns
     -------
@@ -456,11 +516,7 @@ def _auc_at_time(
     if not np.any(cases) or not np.any(controls):
         return float("nan")
     known = cases | controls
-    sample_weight = (
-        None
-        if censoring_survival is None
-        else _inverse_censoring_weights(censoring_survival[known])
-    )
+    sample_weight = None if sample_weights is None else sample_weights(known)
 
     return float(
         roc_auc_score(cases[known], predicted_risks[known], sample_weight=sample_weight)

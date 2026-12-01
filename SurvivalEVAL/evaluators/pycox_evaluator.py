@@ -7,7 +7,11 @@ from abc import ABC
 import numpy as np
 import pandas as pd
 
-from SurvivalEVAL.evaluations.custom_types import NumericArrayLike
+from SurvivalEVAL.evaluations.custom_types import (
+    CensoringFeatures,
+    CensoringModel,
+    NumericArrayLike,
+)
 
 from .survival_evaluator import SurvivalEvaluator
 
@@ -22,6 +26,9 @@ class PycoxEvaluator(SurvivalEvaluator, ABC):
         train_event_indicators: NumericArrayLike | None = None,
         predict_time_method: str = "Median",
         interpolation: str = "Linear",
+        *,
+        censoring_model: CensoringModel | None = None,
+        test_features: CensoringFeatures | None = None,
     ) -> None:
         """
         Evaluator for survival models in PyCox packages.
@@ -47,6 +54,10 @@ class PycoxEvaluator(SurvivalEvaluator, ABC):
         interpolation : str, default="Linear"
             The interpolation method used to calculate the predicted event time.
             Options: "Linear" (default), "Pchip".
+        censoring_model : CensoringModel | None, default=None
+            Fitted model for conditional IPCW. None uses reverse Kaplan–Meier.
+        test_features : ndarray | DataFrame | None, default=None
+            Test covariates in outcome order, required with a fitted censoring model.
         """
         time_coordinates = surv.index.values
         predicted_survival_curves = surv.to_numpy(copy=False).T
@@ -62,4 +73,6 @@ class PycoxEvaluator(SurvivalEvaluator, ABC):
             train_event_indicators,
             predict_time_method,
             interpolation,
+            censoring_model=censoring_model,
+            test_features=test_features,
         )

@@ -12,7 +12,11 @@ from SurvivalEVAL.evaluations.calibration import (
 from SurvivalEVAL.evaluations.calibration.single_time.util import (
     _calibration_curve_details,
 )
-from SurvivalEVAL.evaluations.custom_types import NumericArrayLike
+from SurvivalEVAL.evaluations.custom_types import (
+    CensoringFeatures,
+    CensoringModel,
+    NumericArrayLike,
+)
 from SurvivalEVAL.evaluations.discrimination import auc
 from SurvivalEVAL.evaluations.prediction_error import brier_multiple_points
 from SurvivalEVAL.evaluations.util import (
@@ -20,8 +24,10 @@ from SurvivalEVAL.evaluations.util import (
     check_and_convert_event_data,
 )
 
+from ._with_censoring_model import _WithCensoringModel
 
-class SingleTimeEvaluator:
+
+class SingleTimeEvaluator(_WithCensoringModel):
     def __init__(
         self,
         pred_probs: NumericArrayLike,
@@ -30,6 +36,9 @@ class SingleTimeEvaluator:
         target_time: float | None = None,
         train_event_times: NumericArrayLike | None = None,
         train_event_indicators: NumericArrayLike | None = None,
+        *,
+        censoring_model: CensoringModel | None = None,
+        test_features: CensoringFeatures | None = None,
     ) -> None:
         """
         Initialize the SingleTimeEvaluator with predictions and observed outcomes.
@@ -50,6 +59,10 @@ class SingleTimeEvaluator:
         train_event_indicators : NumericArrayLike, shape = (n_train_samples, )
             Binary event indicators for the training samples: 1 denotes an
             observed event and 0 denotes a censored observation.
+        censoring_model : CensoringModel | None, default=None
+            Fitted model for conditional IPCW. None uses reverse Kaplan–Meier.
+        test_features : ndarray | DataFrame | None, default=None
+            Test covariates in outcome order, required with a fitted censoring model.
         """
         self.event_times, self.event_indicators = check_and_convert_event_data(
             event_times, event_indicators
@@ -62,6 +75,8 @@ class SingleTimeEvaluator:
             )
         self.train_event_times = train_event_times
         self.train_event_indicators = train_event_indicators
+        self.test_features = test_features
+        self.censoring_model = censoring_model
 
         if target_time is None:
             # set to the median time of all the event/censor times from the training and test sets
@@ -121,9 +136,9 @@ class SingleTimeEvaluator:
         Parameters
         ----------
         method : str
-            "Naive" (default), "IPCW", or its alias "Uno", case-insensitive. IPCW requires
-            training outcomes, assumes independent censoring, and weights
-            cases by 1/G(event_time-) from reverse Kaplan-Meier.
+            "Naive" (default), "IPCW", or its alias "Uno", case-insensitive.
+            IPCW uses the fitted censoring model or reverse Kaplan–Meier
+            from the training outcomes.
 
         Returns
         -------
@@ -133,7 +148,7 @@ class SingleTimeEvaluator:
         Raises
         ------
         TypeError
-            If IPCW is requested without training outcomes.
+            If reverse Kaplan–Meier IPCW is requested without training outcomes.
         ValueError
             If inputs or the method are invalid, either class is
             absent, or IPCW cannot be estimated at the target.
@@ -149,7 +164,7 @@ class SingleTimeEvaluator:
            Journal of the American Statistical Association, 102(478), 527-537.
            https://doi.org/10.1198/016214507000000149
         """
-        if method.lower() in {"ipcw", "uno"}:
+        if self.censoring_model is None and method.lower() in {"ipcw", "uno"}:
             self._error_trainset("IPCW AUROC")
 
         return auc(
@@ -159,6 +174,8 @@ class SingleTimeEvaluator:
             target_time=self.target_time,
             train_event_times=self.train_event_times,
             train_event_indicators=self.train_event_indicators,
+            censoring_model=self.censoring_model,
+            test_features=self.test_features,
             method=method,
         )
 
@@ -198,7 +215,7 @@ class SingleTimeEvaluator:
         if self._NO_CENSOR:
             IPCW_weighted = False
 
-        if IPCW_weighted:
+        if IPCW_weighted and self.censoring_model is None:
             self._error_trainset("IPCW-weighted Brier score (BS)")
         return float(
             brier_multiple_points(
@@ -207,6 +224,8 @@ class SingleTimeEvaluator:
                 event_indicators=self.event_indicators,
                 train_event_times=self.train_event_times,
                 train_event_indicators=self.train_event_indicators,
+                censoring_model=self.censoring_model,
+                test_features=self.test_features,
                 target_times=np.asarray([self.target_time]),
                 ipcw=IPCW_weighted,
             )[0]

@@ -6,7 +6,11 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 from SurvivalEVAL.evaluations.calibration import km_calibration
-from SurvivalEVAL.evaluations.custom_types import NumericArrayLike
+from SurvivalEVAL.evaluations.custom_types import (
+    CensoringFeatures,
+    CensoringModel,
+    NumericArrayLike,
+)
 from SurvivalEVAL.evaluations.util import check_and_convert
 
 from .survival_evaluator import SurvivalEvaluator
@@ -23,6 +27,9 @@ class QuantileRegEvaluator(SurvivalEvaluator):
         train_event_indicators: NumericArrayLike | None = None,
         predict_time_method: str = "Median",
         interpolation: str = "Linear",
+        *,
+        censoring_model: CensoringModel | None = None,
+        test_features: CensoringFeatures | None = None,
     ) -> None:
         """
         Initialize the quantile regression evaluator.
@@ -52,6 +59,10 @@ class QuantileRegEvaluator(SurvivalEvaluator):
             Method for calculating predicted survival time. Available options are "Median", "Mean" or "RMST".
         interpolation : str, default="Linear"
             Method for interpolation. Available options are ['Linear', 'Pchip'].
+        censoring_model : CensoringModel | None, default=None
+            Fitted model for conditional IPCW. None uses reverse Kaplan–Meier.
+        test_features : ndarray | DataFrame | None, default=None
+            Test covariates in outcome order, required with a fitted censoring model.
         """
         quantile_levels = check_and_convert(quantile_levels)
         survival_level = 1 - quantile_levels
@@ -68,6 +79,8 @@ class QuantileRegEvaluator(SurvivalEvaluator):
             train_event_indicators,
             predict_time_method,
             interpolation,
+            censoring_model=censoring_model,
+            test_features=test_features,
         )
 
     def km_calibration(
