@@ -1,10 +1,13 @@
 """Regression tests for covariate-dependent censoring weights."""
 
+from typing import cast
+
 import numpy as np
 import pandas as pd
 import pytest
 
 from SurvivalEVAL import (
+    CensoringModel,
     CompetingRisksEvaluator,
     PointEvaluator,
     SingleTimeEvaluator,
@@ -152,7 +155,7 @@ def test_replace_and_reset_model():
     with pytest.raises(ValueError, match="test_features"):
         evaluator.test_features = None
     with pytest.raises(TypeError, match="predict_survival_left"):
-        setattr(evaluator, "censoring_model", object())
+        evaluator.censoring_model = cast(CensoringModel, object())
     assert evaluator.brier_score() == pytest.approx(4 * default)
     assert evaluator.brier_score(IPCW_weighted=False) == pytest.approx(default)
     evaluator.censoring_model = None
