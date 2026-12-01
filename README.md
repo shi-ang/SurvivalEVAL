@@ -220,6 +220,7 @@ coverage, coverage_gap, average_width = evl.coverage(
 | --- | --- |
 | [Cross-validation calibration](https://github.com/shi-ang/SurvivalEVAL/blob/main/examples/Calibration_for_CrossValidation_Example.ipynb) | Pool out-of-fold predictions for calibration diagnostics. |
 | [Reverse Kaplan–Meier and IPCW](https://github.com/shi-ang/SurvivalEVAL/blob/main/examples/Reverse_Kaplan_Meier_IPCW.ipynb) | Understand censoring ties, left-limit weights, and their effects on IPCW metrics. |
+| [Conditional IPCW](examples/Conditional_IPCW.ipynb) | Compare marginal and covariate-dependent censoring models on the same held-out predictions. |
 | [Interpolation methods](https://github.com/shi-ang/SurvivalEVAL/blob/main/examples/Compare_Interpolation_Methods.ipynb) | Compare curve shapes and timings for linear, cubic, PCHIP, and R's Hyman-filtered interpolation. |
 | [Nonmonotonic curves](https://github.com/shi-ang/SurvivalEVAL/blob/main/examples/Dealing_Non-Monotonic_Curves.ipynb) | Compare ceil, floor, isotonic, and bootstrap corrections for survival curves. |
 
@@ -265,8 +266,9 @@ MAE, MSE, and RMSE share the same censoring-handling methods. Use
 | RMSE | Square root of MSE using the same methods as MAE. | `evl.rmse(method=...)` | Same as selected method |
 | Log-rank test | Compares observed event times with predicted event times; weighted variants are available. | `evl.log_rank(weightings=...)` | [Mantel](https://pubmed.ncbi.nlm.nih.gov/5910392/) |
 
-`"Margin"`, `"IPCW-T"`, `"IPCW-D"`, and `"Pseudo_obs"` require training event
-times and indicators. Hinge uses training data only when `weighted=True`.
+`"Margin"`, `"IPCW-T"`, and `"Pseudo_obs"` require training event times and
+indicators. `"IPCW-D"` uses either training outcomes or a fitted censoring model.
+Hinge uses training data only when `weighted=True`.
 
 ### Single-Time Probability Metrics
 
@@ -277,7 +279,7 @@ patient at one target time.
 | Metric Name | Description | Code | Paper Link |
 | --- | --- | --- | --- |
 | Plain AUC/AUROC | Calculates ROC AUC after excluding samples censored before the target time. | `evl.auc(target_time=..., method="Naive")` or `evl.auroc(target_time=..., method="Naive")` | N/A |
-| IPCW AUC/AUROC | Weights observed cases by inverse censoring survival from the training outcomes. | `evl.auroc(target_time=..., method="IPCW")` | [Uno et al.](https://doi.org/10.1198/016214507000000149) |
+| IPCW AUC/AUROC | Weights known cases and controls by inverse censoring survival at the event time and horizon, respectively. | `evl.auroc(target_time=..., method="IPCW")` | [Uno et al.](https://doi.org/10.1198/016214507000000149) |
 | Plain Brier score | Mean squared error between survival status and predicted survival probability without IPCW. | `evl.brier_score(target_time=..., IPCW_weighted=False)` | [Brier](https://doi.org/10.1175/1520-0493(1950)078%3C0001:VOEPIT%3E2.0.CO;2) |
 | IPCW Brier score | Brier score with inverse-probability-of-censoring weights. | `evl.brier_score(target_time=..., IPCW_weighted=True)` | [Graf et al.](https://pubmed.ncbi.nlm.nih.gov/10474158/) |
 | Uncensored HL calibration | Hosmer-Lemeshow calibration test on uncensored samples. | `evl.one_calibration(target_time=..., method="Uncensored")` | [Hosmer and Lemeshow](https://www.tandfonline.com/doi/abs/10.1080/03610928008827941) |
@@ -305,6 +307,22 @@ These metrics evaluate the full predicted survival curve.
 | Deviance residuals | Transforms martingale residuals toward a normal residual scale. | `evl.residuals(method="Deviance")` | [Therneau et al.](https://academic.oup.com/biomet/article-abstract/77/1/147/271076) |
 | Quantile calibration slope | Fits a slope between predicted event-time quantile levels and available-outcome event proportions. | `calibration_slope_right_censor(...)` | [Avati et al.](https://proceedings.mlr.press/v115/avati20a.html) |
 | Coefficient of variation | Measures predictive sharpness as event-time standard deviation divided by mean, averaged across subjects. | `cov(...)` | [Avati et al.](https://proceedings.mlr.press/v115/avati20a.html) |
+
+### Conditional IPCW
+
+Pass a fitted `censoring_model` and two-dimensional `test_features` to use
+covariate-dependent censoring weights for IPCW Brier scores, IBS, time-dependent
+AUC, and IPCW-D event-time error. The model's
+`predict_survival_left(features, times)` method returns one left-limit
+censoring survival probability per row at its paired time. Align the rows of
+the NumPy array or pandas DataFrame with the test predictions and outcomes.
+IPCW Brier scores, IBS, and AUC also support conditional weights for competing risks.
+Concordance uses its existing censoring estimator.
+
+Assign `evl.censoring_model = fitted_model` to switch models with the same
+features, or `evl.censoring_model = None` to use reverse Kaplan–Meier from the
+training outcomes. Fit and tune models on training and validation data.
+[Conditional IPCW notebook](examples/Conditional_IPCW.ipynb)
 
 ## Competing-Risks Metrics
 

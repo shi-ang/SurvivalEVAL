@@ -3,6 +3,8 @@ from __future__ import annotations
 import numpy as np
 from tqdm import trange
 
+from SurvivalEVAL.evaluations._censoring import _conditional_weight_predictor
+from SurvivalEVAL.evaluations.custom_types import CensoringFeatures, CensoringModel
 from SurvivalEVAL.evaluations.util import (
     _inverse_censoring_weights,
     check_and_convert_event_data,
@@ -26,6 +28,9 @@ def mean_error(
     log_scale: bool = False,
     verbose: bool = False,
     truncation_time: float | None = None,
+    *,
+    censoring_model: CensoringModel | None = None,
+    test_features: CensoringFeatures | None = None,
 ) -> float:
     """
     Calculate the mean absolute/squared error score for the predicted survival times.
@@ -52,9 +57,9 @@ def mean_error(
         The ``Hinge`` method uses the one-sided censored-target loss in [1]_.
         The MAE formulations of "IPCW-D", "IPCW-T", and "Pseudo_obs" are described
         in Sections 3.4, 3.5, and 3.6 of [2]_, respectively.
-        IPCW-D weights observed-event errors by 1/G(event_time-) from reverse KM
-        fitted on training outcomes, with linear extrapolation beyond follow-up,
-        and averages them over all test samples.
+        IPCW-D weights observed-event errors by 1/G(event_time-) and averages
+        them over all test samples. The default uses reverse Kaplan–Meier
+        fitted on training outcomes, with linear extrapolation beyond follow-up.
         Nonpositive or nonfinite contributing probabilities raise ValueError.
     weighted : bool, default=True
         Whether to use weighting scheme for MAE.
@@ -67,6 +72,10 @@ def mean_error(
     truncation_time : float | None
         Optional upper limit for event-time errors in Margin, IPCW-T, IPCW-D, and Pseudo_obs calculations.
         For the Margin method, see the L1-margin-truncated metric in [3]_.
+    censoring_model : CensoringModel | None
+        Fitted censoring model for IPCW-D. Defaults to reverse Kaplan–Meier.
+    test_features : ndarray | DataFrame | None
+        Row-aligned test covariates, required with a fitted censoring model.
 
     Returns
     -------
@@ -102,15 +111,13 @@ def mean_error(
             train_event_indicators = train_event_indicators.astype(bool, copy=False)
     n_test = event_times.size
 
-    if method in ["margin", "ipcw-t", "ipcw-d", "pseudo_obs"] and (
-        train_event_times is None or train_event_indicators is None
-    ):
-        raise ValueError(
-            f"If method is '{method}', training set values must be included."
-        )
-
+    needs_event_distribution = method in {"margin", "ipcw-t", "pseudo_obs"}
     # IPCW-D only needs censoring survival, not event-survival areas or weights.
-    if method in ["margin", "ipcw-t", "pseudo_obs"]:
+    if needs_event_distribution:
+        if train_event_times is None or train_event_indicators is None:
+            raise ValueError(
+                f"If method is '{method}', training set values must be included."
+            )
         km_model = KaplanMeierArea(train_event_times, train_event_indicators)
         km_linear_zero = km_model.km_linear_zero
         if np.isinf(km_linear_zero):
@@ -231,15 +238,26 @@ def mean_error(
     elif method == "ipcw-d":
         # This is the IPCW-D method from https://arxiv.org/pdf/2306.01196.pdf
         # Using IPCW weights to transfer the censored subjects to uncensored subjects
-        train_times, train_events = check_and_convert_event_data(
-            train_event_times, train_event_indicators
-        )
-        if not np.any(event_indicators):
+        rows = np.flatnonzero(event_indicators)
+        if rows.size == 0:
             raise ValueError("IPCW-D requires at least one observed event.")
-        ipc_model = KaplanMeier(train_times, train_events, reverse=True)
-        event_weights = _inverse_censoring_weights(
-            ipc_model.predict(event_times[event_indicators], side="left")
-        )
+        if censoring_model is None:
+            if train_event_times is None or train_event_indicators is None:
+                raise ValueError(
+                    f"If method is '{method}', training set values must be included."
+                )
+            train_times, train_events = check_and_convert_event_data(
+                train_event_times, train_event_indicators
+            )
+            ipc_model = KaplanMeier(train_times, train_events, reverse=True)
+            event_weights = _inverse_censoring_weights(
+                np.asarray(ipc_model.predict(event_times[rows], side="left"))
+            )
+        else:
+            predict_weights = _conditional_weight_predictor(
+                censoring_model, test_features, n_test
+            )
+            event_weights = predict_weights(rows, event_times[rows])
 
         if truncation_time:
             event_times = np.clip(event_times, a_max=truncation_time, a_min=None)

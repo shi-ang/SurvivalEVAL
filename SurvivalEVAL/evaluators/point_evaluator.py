@@ -5,7 +5,12 @@ from __future__ import annotations
 import numpy as np
 from lifelines.statistics import logrank_test
 
-from SurvivalEVAL.evaluations.custom_types import Numeric, NumericArrayLike
+from SurvivalEVAL.evaluations.custom_types import (
+    CensoringFeatures,
+    CensoringModel,
+    Numeric,
+    NumericArrayLike,
+)
 from SurvivalEVAL.evaluations.discrimination import concordance
 from SurvivalEVAL.evaluations.prediction_error import mean_error
 from SurvivalEVAL.evaluations.util import (
@@ -13,8 +18,10 @@ from SurvivalEVAL.evaluations.util import (
     check_and_convert_event_data,
 )
 
+from ._with_censoring_model import _WithCensoringModel
 
-class PointEvaluator:
+
+class PointEvaluator(_WithCensoringModel):
     def __init__(
         self,
         pred_times: NumericArrayLike,
@@ -22,6 +29,9 @@ class PointEvaluator:
         event_indicators: NumericArrayLike,
         train_event_times: NumericArrayLike | None = None,
         train_event_indicators: NumericArrayLike | None = None,
+        *,
+        censoring_model: CensoringModel | None = None,
+        test_features: CensoringFeatures | None = None,
     ) -> None:
         """
         Initialize the PointEvaluator with predictions and observed outcomes.
@@ -40,6 +50,10 @@ class PointEvaluator:
         train_event_indicators : NumericArrayLike, shape = (n_train_samples, )
             Binary event indicators for the training samples: 1 denotes an
             observed event and 0 denotes a censored observation.
+        censoring_model : CensoringModel | None, default=None
+            Fitted model for conditional IPCW. None uses reverse Kaplan–Meier.
+        test_features : ndarray | DataFrame | None, default=None
+            Test covariates in outcome order, required with a fitted censoring model.
         """
         self.event_times, self.event_indicators = check_and_convert_event_data(
             event_times, event_indicators
@@ -52,6 +66,8 @@ class PointEvaluator:
             )
         self.train_event_times = train_event_times
         self.train_event_indicators = train_event_indicators
+        self.test_features = test_features
+        self.censoring_model = censoring_model
 
         self._NO_CENSOR = np.all(self.event_indicators == 1)
 
@@ -233,6 +249,8 @@ class PointEvaluator:
             event_indicators=self.event_indicators,
             train_event_times=self.train_event_times,
             train_event_indicators=self.train_event_indicators,
+            censoring_model=self.censoring_model,
+            test_features=self.test_features,
             error_type="absolute",
             method=method,
             weighted=weighted,
@@ -302,6 +320,8 @@ class PointEvaluator:
             event_indicators=self.event_indicators,
             train_event_times=self.train_event_times,
             train_event_indicators=self.train_event_indicators,
+            censoring_model=self.censoring_model,
+            test_features=self.test_features,
             error_type="squared",
             method=method,
             weighted=weighted,

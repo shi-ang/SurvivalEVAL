@@ -21,7 +21,12 @@ from SurvivalEVAL.evaluations.calibration.single_time.util import (
     _calibration_curve_details,
     _maximum_local_deviation,
 )
-from SurvivalEVAL.evaluations.custom_types import Numeric, NumericArrayLike
+from SurvivalEVAL.evaluations.custom_types import (
+    CensoringFeatures,
+    CensoringModel,
+    Numeric,
+    NumericArrayLike,
+)
 from SurvivalEVAL.evaluations.discrimination import auc, concordance
 from SurvivalEVAL.evaluations.discrimination._concordance_utils import _normalize_ties
 from SurvivalEVAL.evaluations.discrimination.distributional.time_dependent_concordance import (
@@ -42,9 +47,10 @@ from SurvivalEVAL.evaluations.util import (
 from SurvivalEVAL.evaluations.util_plots import pp_plot
 
 from ._base_survival_evaluator import _BaseSurvivalEvaluator
+from ._with_censoring_model import _WithCensoringModel
 
 
-class SurvivalEvaluator(_BaseSurvivalEvaluator):
+class SurvivalEvaluator(_WithCensoringModel, _BaseSurvivalEvaluator):
     def __init__(
         self,
         pred_survs: NumericArrayLike,
@@ -55,6 +61,9 @@ class SurvivalEvaluator(_BaseSurvivalEvaluator):
         train_event_indicators: NumericArrayLike | None = None,
         predict_time_method: str = "Median",
         interpolation: str = "Linear",
+        *,
+        censoring_model: CensoringModel | None = None,
+        test_features: CensoringFeatures | None = None,
     ) -> None:
         """
         Initialize the SurvivalEvaluator with predictions and observed outcomes.
@@ -83,6 +92,10 @@ class SurvivalEvaluator(_BaseSurvivalEvaluator):
             Method for calculating predicted survival time. Available options are "Median", "Mean" and "RMST".
         interpolation : str, default="Linear"
             Method for interpolation. Available options are ['Linear', 'Pchip'].
+        censoring_model : CensoringModel | None, default=None
+            Fitted model for conditional IPCW. None uses reverse Kaplan–Meier.
+        test_features : ndarray | DataFrame | None, default=None
+            Test covariates in outcome order, required with a fitted censoring model.
         """
         event_times, event_indicators = check_and_convert_event_data(
             event_times, event_indicators
@@ -95,6 +108,8 @@ class SurvivalEvaluator(_BaseSurvivalEvaluator):
             )
         self.train_event_times = train_event_times
         self.train_event_indicators = train_event_indicators
+        self.test_features = test_features
+        self.censoring_model = censoring_model
 
         self._NO_CENSOR = np.all(self.event_indicators == 1)
         super().__init__(
@@ -323,9 +338,9 @@ class SurvivalEvaluator(_BaseSurvivalEvaluator):
             of the combined training and test sets, or just the test set
             when training outcomes are unavailable, clamped to the common prediction horizon.
         method : str
-            "Naive" (default), "IPCW", or its alias "Uno", case-insensitive. IPCW requires
-            training outcomes, assumes independent censoring, and weights
-            cases by 1/G(event_time-) from reverse Kaplan-Meier.
+            "Naive" (default), "IPCW", or its alias "Uno", case-insensitive.
+            IPCW uses the fitted censoring model or reverse Kaplan–Meier
+            from the training outcomes.
 
         Returns
         -------
@@ -335,7 +350,7 @@ class SurvivalEvaluator(_BaseSurvivalEvaluator):
         Raises
         ------
         TypeError
-            If IPCW is requested without training outcomes.
+            If reverse Kaplan–Meier IPCW is requested without training outcomes.
         ValueError
             If inputs or the method are invalid, either class is
             absent, or IPCW cannot be estimated at the target.
@@ -351,7 +366,7 @@ class SurvivalEvaluator(_BaseSurvivalEvaluator):
            Journal of the American Statistical Association, 102(478), 527-537.
            https://doi.org/10.1198/016214507000000149
         """
-        if method.lower() in {"ipcw", "uno"}:
+        if self.censoring_model is None and method.lower() in {"ipcw", "uno"}:
             self._error_trainset("IPCW AUROC")
 
         if target_time is None:
@@ -366,6 +381,8 @@ class SurvivalEvaluator(_BaseSurvivalEvaluator):
             target_time=target_time,
             train_event_times=self.train_event_times,
             train_event_indicators=self.train_event_indicators,
+            censoring_model=self.censoring_model,
+            test_features=self.test_features,
             method=method,
         )
 
@@ -493,7 +510,7 @@ class SurvivalEvaluator(_BaseSurvivalEvaluator):
         if self._NO_CENSOR:
             IPCW_weighted = False
 
-        if IPCW_weighted:
+        if IPCW_weighted and self.censoring_model is None:
             self._error_trainset("IPCW-weighted Brier score (BS)")
 
         target_times = validate_time_points(target_times, input_name="target_times")
@@ -506,6 +523,8 @@ class SurvivalEvaluator(_BaseSurvivalEvaluator):
             event_indicators=self.event_indicators,
             train_event_times=self.train_event_times,
             train_event_indicators=self.train_event_indicators,
+            censoring_model=self.censoring_model,
+            test_features=self.test_features,
             target_times=target_times,
             ipcw=IPCW_weighted,
         )
@@ -574,7 +593,7 @@ class SurvivalEvaluator(_BaseSurvivalEvaluator):
         if self._NO_CENSOR:
             IPCW_weighted = False
 
-        if IPCW_weighted:
+        if IPCW_weighted and self.censoring_model is None:
             self._error_trainset("IPCW-weighted Integrated Brier Score (IBS)")
 
         target_times = _default_bs_grid(
@@ -673,6 +692,8 @@ class SurvivalEvaluator(_BaseSurvivalEvaluator):
             event_indicators=self.event_indicators,
             train_event_times=self.train_event_times,
             train_event_indicators=self.train_event_indicators,
+            censoring_model=self.censoring_model,
+            test_features=self.test_features,
             error_type="absolute",
             method=method,
             weighted=weighted,
@@ -742,6 +763,8 @@ class SurvivalEvaluator(_BaseSurvivalEvaluator):
             event_indicators=self.event_indicators,
             train_event_times=self.train_event_times,
             train_event_indicators=self.train_event_indicators,
+            censoring_model=self.censoring_model,
+            test_features=self.test_features,
             error_type="squared",
             method=method,
             weighted=weighted,

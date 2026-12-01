@@ -19,7 +19,11 @@ from SurvivalEVAL.evaluations.calibration import (
 from SurvivalEVAL.evaluations.calibration.single_time.util import (
     _calibration_curve_details,
 )
-from SurvivalEVAL.evaluations.custom_types import NumericArrayLike
+from SurvivalEVAL.evaluations.custom_types import (
+    CensoringFeatures,
+    CensoringModel,
+    NumericArrayLike,
+)
 from SurvivalEVAL.evaluations.discrimination import (
     auc_cr,
     auc_cr_per_event,
@@ -45,8 +49,10 @@ from SurvivalEVAL.evaluations.util import (
 )
 from SurvivalEVAL.evaluations.util_plots import _plot_curves, _validate_plot_indices
 
+from ._with_censoring_model import _WithCensoringModel
 
-class CompetingRisksEvaluator:
+
+class CompetingRisksEvaluator(_WithCensoringModel):
     """Evaluate competing-risks CIF curves against observed times and causes."""
 
     def __init__(
@@ -59,6 +65,8 @@ class CompetingRisksEvaluator:
         *,
         train_event_times: NumericArrayLike | None = None,
         train_event_indicators: NumericArrayLike | None = None,
+        censoring_model: CensoringModel | None = None,
+        test_features: CensoringFeatures | None = None,
     ) -> None:
         """
         Initialize the evaluator with CIF curves on a shared time grid.
@@ -81,10 +89,14 @@ class CompetingRisksEvaluator:
         interpolation : {"Linear", "Pchip"}, default="Linear"
             Interpolation method, matching the survival evaluator.
         train_event_times, train_event_indicators : NumericArrayLike, optional
-            Matching 1D training outcomes, required for IPCW concordance, AUC, and Brier scores.
+            Matching 1D training outcomes for IPCW concordance and default IPCW AUC and Brier scores.
             Times must be finite and non-negative; labels are non-negative
             integers with 0 for censoring. Training times may extend beyond
             the prediction horizon. Supply both arrays together.
+        censoring_model : CensoringModel | None, default=None
+            Fitted model for conditional IPCW. None uses reverse Kaplan–Meier.
+        test_features : ndarray | DataFrame | None, default=None
+            Test covariates in outcome order, required with a fitted censoring model.
         """
         event_times, event_indicators = check_and_convert_event_data(
             event_times, event_indicators, competing_risks=True
@@ -100,6 +112,8 @@ class CompetingRisksEvaluator:
         self.event_indicators = event_indicators
         self.train_event_times = train_event_times
         self.train_event_indicators = train_event_indicators
+        self.test_features = test_features
+        self.censoring_model = censoring_model
         self.set_prediction_inputs(pred_cifs, time_coordinates)
         self.interpolation = interpolation
 
@@ -580,8 +594,8 @@ class CompetingRisksEvaluator:
             Finite, non-negative horizon within the prediction grid.
             Defaults to the median of available training and test outcomes, clamped to the prediction horizon.
         method : str
-            "Naive" (default) or "IPCW", case-insensitive. IPCW requires
-            training outcomes and assumes independent censoring.
+            "Naive" (default) or "IPCW", case-insensitive. IPCW uses the fitted
+            censoring model or reverse Kaplan–Meier from the training outcomes.
         control_definition : str
             "NotCase" (default) includes competing events
             by the target as controls; "EventFree" excludes them. Both
@@ -613,6 +627,8 @@ class CompetingRisksEvaluator:
             target_time=target_time,
             train_event_times=self.train_event_times,
             train_event_indicators=self.train_event_indicators,
+            censoring_model=self.censoring_model,
+            test_features=self.test_features,
             method=method,
             control_definition=control_definition,
             return_details=return_details,
@@ -673,6 +689,8 @@ class CompetingRisksEvaluator:
             target_time=target_time,
             train_event_times=self.train_event_times,
             train_event_indicators=self.train_event_indicators,
+            censoring_model=self.censoring_model,
+            test_features=self.test_features,
             method=method,
             event_of_interest=event_of_interest,
             control_definition=control_definition,
@@ -771,7 +789,7 @@ class CompetingRisksEvaluator:
             Finite time within the CIF horizon. None uses
             default_target_time, the median available train/test observed time clamped to the prediction horizon.
         IPCW_weighted : bool
-            Use training-based IPCW. Defaults to True. Fully
+            Use inverse probability of censoring weights. Defaults to True. Fully
             observed test data automatically use plain scoring.
 
         Returns
@@ -813,7 +831,7 @@ class CompetingRisksEvaluator:
             Finite time within the CIF horizon. None uses
             default_target_time, the median available train/test observed time clamped to the prediction horizon.
         IPCW_weighted : bool
-            Use training-based IPCW, defaulting to True.
+            Use inverse probability of censoring weights, defaulting to True.
             Fully observed test data automatically use plain scoring.
 
         Returns
@@ -859,7 +877,7 @@ class CompetingRisksEvaluator:
             Finite, non-negative times within the CIF horizon.
             Scores follow this order, including repeated times.
         IPCW_weighted : bool
-            Use training-based IPCW, defaulting to True.
+            Use inverse probability of censoring weights, defaulting to True.
             Fully observed test data automatically use plain scoring.
 
         Returns
@@ -867,7 +885,7 @@ class CompetingRisksEvaluator:
         ndarray
             A vector of equal-weight means across all predicted causes. Earlier
             censorings contribute zero; the denominator is the full test size.
-            IPCW fits one censoring model for all causes and times.
+            All causes and evaluation times share one censoring model.
 
         References
         ----------
@@ -897,7 +915,7 @@ class CompetingRisksEvaluator:
         event_of_interest : int
             Integer cause label from 1 through n_causes.
         IPCW_weighted : bool
-            Use training-based IPCW, defaulting to True.
+            Use inverse probability of censoring weights, defaulting to True.
             Fully observed test data automatically use plain scoring.
 
         Returns
@@ -947,7 +965,7 @@ class CompetingRisksEvaluator:
             Unsorted times are sorted with a warning. If neither grid option
             is supplied, use unique test censoring times; at least two are needed.
         IPCW_weighted : bool
-            Use training-based IPCW, defaulting to True.
+            Use inverse probability of censoring weights, defaulting to True.
             Fully observed test data automatically use plain scoring.
         integration_method : str
             Case-insensitive 'trapz' (default) or 'simpson'.
@@ -1003,7 +1021,7 @@ class CompetingRisksEvaluator:
             warning if needed. With neither grid option, infer unique test
             censoring times; at least two are needed.
         IPCW_weighted : bool
-            Use training-based IPCW, defaulting to True.
+            Use inverse probability of censoring weights, defaulting to True.
             Fully observed test data automatically use plain scoring.
         integration_method : str
             Case-insensitive 'trapz' (default) or 'simpson'.
@@ -1556,7 +1574,7 @@ class CompetingRisksEvaluator:
         target_times : ndarray | None
             One-dimensional array of non-negative evaluation times.
         ipcw : bool
-            Whether to apply inverse probability of censoring weights estimated from the training outcomes.
+            Whether to apply inverse probability of censoring weights.
         integration_method : str
             Numerical integration rule, "trapz" or "simpson".
         draw_figure : bool
@@ -1606,7 +1624,7 @@ class CompetingRisksEvaluator:
         target_times : ndarray
             One-dimensional array of non-negative evaluation times.
         ipcw : bool
-            Whether to apply inverse probability of censoring weights estimated from the training outcomes.
+            Whether to apply inverse probability of censoring weights.
         event_of_interest : int | None
             Positive cause label to evaluate; None requests the mean across all predicted causes.
 
@@ -1634,6 +1652,8 @@ class CompetingRisksEvaluator:
             event_indicators=self.event_indicators,
             train_event_times=self.train_event_times,
             train_event_indicators=self.train_event_indicators,
+            censoring_model=self.censoring_model,
+            test_features=self.test_features,
             target_times=target_times,
             ipcw=ipcw,
             **options,

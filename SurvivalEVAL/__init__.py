@@ -16,6 +16,7 @@ from SurvivalEVAL.evaluations.calibration import (
     one_calibration_cr,
     residuals,
 )
+from SurvivalEVAL.evaluations.custom_types import CensoringModel
 from SurvivalEVAL.evaluations.discrimination import (
     auc,
     auc_cr,
@@ -55,6 +56,7 @@ __author__ = ("Shi-ang Qi", "Weijie Sun")
 __email__ = ("shiang@ualberta.ca", "weijie2@ualberta.ca")
 
 __all__ = [
+    "CensoringModel",
     "CompetingRisksEvaluator",
     "DistributionEvaluator",
     "IntervalCenEvaluator",

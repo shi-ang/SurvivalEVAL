@@ -7,7 +7,12 @@ import pandas as pd
 from lifelines import WeibullAFTFitter
 from scipy.integrate import simpson, trapezoid
 
-from SurvivalEVAL.evaluations.custom_types import Numeric
+from SurvivalEVAL.evaluations._censoring import _conditional_weight_predictor
+from SurvivalEVAL.evaluations.custom_types import (
+    CensoringFeatures,
+    CensoringModel,
+    Numeric,
+)
 from SurvivalEVAL.evaluations.util import (
     _inverse_censoring_weights,
     check_and_convert_event_data,
@@ -277,6 +282,9 @@ def brier_multiple_points(
     train_event_indicators: np.ndarray | None,
     target_times: np.ndarray,
     ipcw: bool = True,
+    *,
+    censoring_model: CensoringModel | None = None,
+    test_features: CensoringFeatures | None = None,
 ) -> np.ndarray:
     """
     Calculate plain or IPCW Brier scores at multiple evaluation times.
@@ -303,6 +311,10 @@ def brier_multiple_points(
         The specific time points for which to estimate the Brier scores.
     ipcw : bool, default=True
         Whether to use Inverse Probability of Censoring Weighting (IPCW) in the calculation.
+    censoring_model : CensoringModel | None
+        Fitted model for conditional IPCW. Defaults to reverse Kaplan–Meier.
+    test_features : ndarray | DataFrame | None
+        Row-aligned test covariates, required with a fitted censoring model.
 
     Returns
     -------
@@ -326,15 +338,17 @@ def brier_multiple_points(
     pred_mat, event_times, event_indicators, target_times = _check_brier_inputs(
         pred_mat, event_times, event_indicators, target_times
     )
-    components = _brier_components(
+    return _brier_score_grid(
+        pred_mat,
         event_times,
         event_indicators,
         target_times,
         train_event_times,
         train_event_indicators,
         ipcw,
+        censoring_model,
+        test_features,
     )
-    return _brier_scores(pred_mat, None, *components)
 
 
 def brier_multiple_points_cr_per_event(
@@ -346,6 +360,9 @@ def brier_multiple_points_cr_per_event(
     target_times: np.ndarray,
     ipcw: bool = True,
     event_of_interest: int = 1,
+    *,
+    censoring_model: CensoringModel | None = None,
+    test_features: CensoringFeatures | None = None,
 ) -> np.ndarray:
     """
     Calculate cause-specific Brier scores from CIF probabilities.
@@ -362,16 +379,20 @@ def brier_multiple_points_cr_per_event(
     event_indicators : ndarray
         Non-negative integer causes; 0 denotes censoring.
     train_event_times : ndarray | None
-        Training outcomes, required for IPCW.
+        Training outcomes for reverse Kaplan–Meier IPCW.
     train_event_indicators : ndarray | None
         Training causes. All positive labels are events
         when fitting the censoring distribution.
     target_times : ndarray
         Finite, non-negative evaluation times, in prediction order.
     ipcw : bool
-        Use training reverse-KM censoring weights. Defaults to True.
+        Use inverse probability of censoring weights. Defaults to True.
     event_of_interest : int
         Positive integer cause label. Defaults to 1.
+    censoring_model : CensoringModel | None
+        Fitted model for conditional IPCW. Defaults to reverse Kaplan–Meier.
+    test_features : ndarray | DataFrame | None
+        Row-aligned test covariates, required with a fitted censoring model.
 
     Returns
     -------
@@ -407,16 +428,19 @@ def brier_multiple_points_cr_per_event(
     pred_mat, event_times, event_indicators, target_times = _check_brier_inputs(
         pred_mat, event_times, event_indicators, target_times, competing_risks=True
     )
-    components = _brier_components(
+    return _brier_score_grid(
+        pred_mat,
         event_times,
         event_indicators,
         target_times,
         train_event_times,
         train_event_indicators,
         ipcw,
+        censoring_model,
+        test_features,
         competing_risks=True,
+        event_of_interest=event_of_interest,
     )
-    return _brier_scores(pred_mat, event_indicators == event_of_interest, *components)
 
 
 def brier_multiple_points_cr(
@@ -427,6 +451,9 @@ def brier_multiple_points_cr(
     train_event_indicators: np.ndarray | None,
     target_times: np.ndarray,
     ipcw: bool = True,
+    *,
+    censoring_model: CensoringModel | None = None,
+    test_features: CensoringFeatures | None = None,
 ) -> np.ndarray:
     """
     Calculate the equal-weight mean of cause-specific Brier scores.
@@ -444,13 +471,17 @@ def brier_multiple_points_cr(
     event_indicators : ndarray
         Integer labels from 0 through n_causes; 0 is censoring.
     train_event_times : ndarray | None
-        Training outcomes, required for IPCW.
+        Training outcomes for reverse Kaplan–Meier IPCW.
     train_event_indicators : ndarray | None
         Non-negative integer training cause labels.
     target_times : ndarray
         Finite, non-negative evaluation times, in prediction order.
     ipcw : bool
-        Use training reverse-KM censoring weights. Defaults to True.
+        Use inverse probability of censoring weights. Defaults to True.
+    censoring_model : CensoringModel | None
+        Fitted model for conditional IPCW. Defaults to reverse Kaplan–Meier.
+    test_features : ndarray | DataFrame | None
+        Row-aligned test covariates, required with a fitted censoring model.
 
     Returns
     -------
@@ -482,19 +513,18 @@ def brier_multiple_points_cr(
     )
     if np.any(event_indicators > pred_mat.shape[1]):
         raise ValueError("Event labels must not exceed the number of predicted causes.")
-    components = _brier_components(
+    return _brier_score_grid(
+        pred_mat,
         event_times,
         event_indicators,
         target_times,
         train_event_times,
         train_event_indicators,
         ipcw,
+        censoring_model,
+        test_features,
         competing_risks=True,
     )
-    scores = np.zeros(target_times.size, dtype=float)
-    for cause, predictions in enumerate(pred_mat.transpose(1, 0, 2), start=1):
-        scores += _brier_scores(predictions, event_indicators == cause, *components)
-    return scores / pred_mat.shape[1]
 
 
 def _check_brier_inputs(
@@ -550,21 +580,29 @@ def _check_brier_inputs(
     return pred_mat, event_times, event_indicators, target_times
 
 
-def _brier_components(
+def _brier_score_grid(
+    pred_mat: np.ndarray,
     event_times: np.ndarray,
     event_indicators: np.ndarray,
     target_times: np.ndarray,
     train_event_times: np.ndarray | None,
     train_event_indicators: np.ndarray | None,
     ipcw: bool,
+    censoring_model: CensoringModel | None,
+    test_features: CensoringFeatures | None,
     *,
     competing_risks: bool = False,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    event_of_interest: int | None = None,
+) -> np.ndarray:
     """
-    Prepare shared event/event-free masks and their one-dimensional weights.
+    Score Brier predictions with censoring weights shared across causes.
 
     Parameters
     ----------
+    pred_mat : ndarray
+        Predicted probabilities with sample axis first and evaluation-time axis last.
+        Supply a 2-D array for survival or one cause and a 3-D array to score
+        all causes, with cause labels starting at 1 along the middle axis.
     event_times : ndarray
         Observed event or censoring times, one per sample.
     event_indicators : ndarray
@@ -576,43 +614,93 @@ def _brier_components(
     train_event_indicators : ndarray | None
         Training status labels, with 0 for censoring and positive labels for observed events.
     ipcw : bool
-        Whether to apply inverse probability of censoring weights estimated from the training outcomes.
+        Whether to apply inverse probability of censoring weights.
+    censoring_model : CensoringModel | None
+        Fitted conditional censoring model. None selects reverse Kaplan–Meier.
+    test_features : ndarray | DataFrame | None
+        Covariate rows in test-outcome order, required with a fitted model.
     competing_risks : bool
         Whether positive event labels may identify multiple competing causes.
+    event_of_interest : int | None
+        Positive cause label for 2-D CIF predictions. None selects survival
+        scoring for 2-D predictions and averages cause scores for 3-D predictions.
 
     Returns
     -------
-    tuple[ndarray, ndarray, ndarray, ndarray]
-        Event-before-target and event-free masks, followed by event-time and target-time censoring weights.
+    ndarray
+        One Brier score per evaluation time, in target_times order.
+
+    Notes
+    -----
+    Conditional IPCW scores the evaluation grid in blocks and reuses
+    observed-event weights across horizons.
     """
     observed = event_indicators > 0
-    event_before = event_times[:, None] <= target_times[None, :]
-    event_before &= observed[:, None]
-    event_free = event_times[:, None] > target_times[None, :]
-    censored_at_target = event_times[:, None] == target_times[None, :]
-    censored_at_target &= ~observed[:, None]
-    event_free |= censored_at_target
-    del censored_at_target
     event_weights = np.ones(event_times.size, dtype=float)
-    target_weights = np.ones(target_times.size, dtype=float)
+    km = predict_weights = None
     if ipcw:
-        if train_event_times is None or train_event_indicators is None:
-            raise ValueError(
-                "Training event times and indicators must be provided for IPCW weighting."
+        contributing_events = observed & (event_times <= target_times.max())
+        if censoring_model is None:
+            if train_event_times is None or train_event_indicators is None:
+                raise ValueError(
+                    "Training event times and indicators must be provided for IPCW weighting."
+                )
+            train_times, train_events = check_and_convert_event_data(
+                train_event_times,
+                train_event_indicators,
+                competing_risks=competing_risks,
             )
-        train_times, train_events = check_and_convert_event_data(
-            train_event_times, train_event_indicators, competing_risks=competing_risks
-        )
-        model = KaplanMeier(train_times, train_events > 0, reverse=True)
-        contributing_events = event_before.any(axis=1)
-        event_weights[contributing_events] = _inverse_censoring_weights(
-            model.predict(event_times[contributing_events], side="left")
-        )
-        contributing_targets = event_free.any(axis=0)
-        target_weights[contributing_targets] = _inverse_censoring_weights(
-            model.predict(target_times[contributing_targets], side="left")
-        )
-    return event_before, event_free, event_weights, target_weights
+            km = KaplanMeier(train_times, train_events > 0, reverse=True)
+            event_weights[contributing_events] = _inverse_censoring_weights(
+                np.asarray(km.predict(event_times[contributing_events], side="left"))
+            )
+        else:
+            predict_weights = _conditional_weight_predictor(
+                censoring_model, test_features, event_times.size
+            )
+            rows = np.flatnonzero(contributing_events)
+            event_weights[rows] = predict_weights(rows, event_times[rows])
+
+    event_targets = (
+        None if event_of_interest is None else event_indicators == event_of_interest
+    )
+    scores = np.zeros(target_times.size, dtype=float)
+    block_size = 32 if predict_weights is not None else target_times.size
+    for start in range(0, target_times.size, block_size):
+        block = slice(start, start + block_size)
+        horizons = target_times[block]
+        event_before = event_times[:, None] <= horizons
+        event_before &= observed[:, None]
+        event_free = event_times[:, None] > horizons
+        censored_at_target = event_times[:, None] == horizons
+        censored_at_target &= ~observed[:, None]
+        event_free |= censored_at_target
+        del censored_at_target
+
+        target_weights = np.ones(horizons.size, dtype=float)
+        if predict_weights is not None:
+            target_weights = np.ones(event_free.shape, dtype=float)
+            rows, columns = np.nonzero(event_free)
+            target_weights[rows, columns] = predict_weights(rows, horizons[columns])
+        elif km is not None:
+            contributing_targets = event_free.any(axis=0)
+            target_weights[contributing_targets] = _inverse_censoring_weights(
+                np.asarray(km.predict(horizons[contributing_targets], side="left"))
+            )
+
+        components = (event_before, event_free, event_weights, target_weights)
+        predictions = pred_mat[..., block]
+        if predictions.ndim == 2:
+            scores[block] = _brier_scores(predictions, event_targets, *components)
+        else:
+            for cause, cause_predictions in enumerate(
+                predictions.transpose(1, 0, 2), start=1
+            ):
+                scores[block] += _brier_scores(
+                    cause_predictions, event_indicators == cause, *components
+                )
+            scores[block] /= predictions.shape[1]
+    return scores
 
 
 def _brier_scores(
@@ -639,7 +727,7 @@ def _brier_scores(
     event_weights : ndarray
         One inverse censoring weight per sample evaluated just before its observed event.
     target_weights : ndarray
-        One inverse censoring weight per evaluation time.
+        Inverse weights per evaluation time, or per subject and time for conditional IPCW.
 
     Returns
     -------
@@ -660,7 +748,7 @@ def _brier_scores(
     )
     np.square(component_error, out=component_error)
     component_error *= event_free
-    component_error *= target_weights[None, :]
+    component_error *= target_weights
     scores += component_error.sum(axis=0)
     return scores / pred_mat.shape[0]
 
