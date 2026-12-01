@@ -10,6 +10,8 @@
 - Support fitted covariate-dependent censoring models for IPCW Brier/IBS,
   time-dependent AUC, and IPCW-D through evaluator properties. See the
   [conditional IPCW notebook](examples/Conditional_IPCW.ipynb).
+- Fix `CopulaGraphic`, dropping the final survival update for Clayton, Gumbel,
+  and Frank when observed events and censorings share the last recorded time.
 
 ## 2026-10-19: Version 0.9.0
 
