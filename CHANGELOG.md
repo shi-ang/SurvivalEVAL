@@ -1,17 +1,20 @@
 # CHANGELOG
 
-## Unreleased
+## 2026-12-16: Version 0.10.0
 
-### Non-released bug fixes and behavior changes
+### Key new features
 
-- Average the IPCW-D mean error over the full test set instead of over the
-  observed events only, matching Eq. (5) of Qi et al. (2023). MAE/MSE were
-  previously inflated by a factor of `n / n_events`, and RMSE was similarly affected.
 - Support fitted covariate-dependent censoring models through evaluator
   properties for IPCW Brier scores, IBS, time-dependent AUC, IPCW-D, and
   static, time-dependent, and competing-risks concordance. Concordance uses
   subject-specific pair weights. See the
   [conditional IPCW notebook](examples/Conditional_IPCW.ipynb).
+
+### Bug fixes and behavior changes
+
+- Average the IPCW-D mean error over the full test set instead of over the
+  observed events only, matching Eq. (5) of Qi et al. (2023). MAE/MSE were
+  previously inflated by a factor of `n / n_events`, and RMSE was similarly affected.
 - Fix `CopulaGraphic`, dropping the final survival update for Clayton, Gumbel,
   and Frank when observed events and censorings share the last recorded time.
 

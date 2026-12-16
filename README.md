@@ -80,13 +80,6 @@ when they change. Explicit security minimums also apply to `pip` installations;
 the lockfile itself only controls uv project environments. Dependabot checks for
 uv dependency updates weekly.
 
-### Upgrading to 0.9.0
-
-This release reorganizes module paths, removes unused utilities, and corrects
-several metric estimation conventions. Root evaluator imports remain available.
-See the [migration guide](https://github.com/shi-ang/SurvivalEVAL/blob/main/CHANGELOG.md#migrating-from-08x)
-before comparing results with earlier releases.
-
 ## Input Conventions
 
 For right-censored data, `event_indicators` uses:
@@ -220,7 +213,7 @@ coverage, coverage_gap, average_width = evl.coverage(
 | --- | --- |
 | [Cross-validation calibration](https://github.com/shi-ang/SurvivalEVAL/blob/main/examples/Calibration_for_CrossValidation_Example.ipynb) | Pool out-of-fold predictions for calibration diagnostics. |
 | [Reverse Kaplan–Meier and IPCW](https://github.com/shi-ang/SurvivalEVAL/blob/main/examples/Reverse_Kaplan_Meier_IPCW.ipynb) | Understand censoring ties, left-limit weights, and their effects on IPCW metrics. |
-| [Conditional IPCW](examples/Conditional_IPCW.ipynb) | Compare marginal and covariate-dependent censoring models on the same held-out predictions. |
+| [Conditional IPCW](https://github.com/shi-ang/SurvivalEVAL/blob/main/examples/Conditional_IPCW.ipynb) | Compare marginal and covariate-dependent censoring models on the same held-out predictions. |
 | [Interpolation methods](https://github.com/shi-ang/SurvivalEVAL/blob/main/examples/Compare_Interpolation_Methods.ipynb) | Compare curve shapes and timings for linear, cubic, PCHIP, and R's Hyman-filtered interpolation. |
 | [Nonmonotonic curves](https://github.com/shi-ang/SurvivalEVAL/blob/main/examples/Dealing_Non-Monotonic_Curves.ipynb) | Compare ceil, floor, isotonic, and bootstrap corrections for survival curves. |
 
@@ -246,7 +239,9 @@ configured `predict_time_method`: `"Median"`, `"Mean"`, or `"RMST"`.
 | Truncated C-index | Counts only pairs whose earlier or anchor time is strictly before `tau`. | `evl.concordance(method=..., tau=...)` | [Uno et al.](https://onlinelibrary.wiley.com/doi/10.1002/sim.4154) |
 | Margin C-index | Replaces censored times with best-guess survival times before calculating C-index. | `evl.concordance(method="Margin")` | [Kumar et al.](https://www.nature.com/articles/s41598-022-08601-6) |
 
-`"Uno"`, `"IPCW"`, and `"Margin"` require training event times and indicators.
+For censored data, `"Margin"` requires training event times and indicators.
+`"Uno"` and `"IPCW"` accept either training outcomes or a fitted censoring model
+with test features.
 When `tau` is omitted, no concordance truncation is applied.
 
 ### Point Prediction Errors And Reliability
@@ -321,7 +316,7 @@ for competing risks.
 Assign `evl.censoring_model = fitted_model` to switch models with the same
 features, or `evl.censoring_model = None` to use reverse Kaplan–Meier from the
 training outcomes. Fit and tune models on training and validation data.
-[Conditional IPCW notebook](examples/Conditional_IPCW.ipynb)
+See the [conditional IPCW notebook](https://github.com/shi-ang/SurvivalEVAL/blob/main/examples/Conditional_IPCW.ipynb).
 
 ## Competing-Risks Metrics
 
@@ -446,7 +441,7 @@ from SurvivalEVAL.nonparametric_estimator import single_event
 
 For censoring survival, use `single_event.KaplanMeier(times, event_indicators, reverse=True)`
 with the original event indicators (`1` = observed event, `0` = censored). Original events
-leave the risk set before tied censorings. IPCW metrics use this reverse KM estimate.
+leave the risk set before tied censorings. IPCW metrics use this reverse KM estimate by default.
 `predict(times)` returns right-continuous `G(t)`; `predict(times, side="left")`
 returns `G(t-)`, before that time's censoring update. Fitting the corrected risk
 sets and choosing a left limit are separate operations.
