@@ -311,13 +311,12 @@ These metrics evaluate the full predicted survival curve.
 ### Conditional IPCW
 
 Pass a fitted `censoring_model` and two-dimensional `test_features` to use
-covariate-dependent censoring weights for IPCW Brier scores, IBS, time-dependent
+covariate-dependent censoring weights for IPCW concordance, IPCW Brier scores, IBS, time-dependent
 AUC, and IPCW-D event-time error. The model's
 `predict_survival_left(features, times)` method returns one left-limit
-censoring survival probability per row at its paired time. Align the rows of
-the NumPy array or pandas DataFrame with the test predictions and outcomes.
-IPCW Brier scores, IBS, and AUC also support conditional weights for competing risks.
-Concordance uses its existing censoring estimator.
+censoring survival probability per row at its paired time.
+IPCW Brier scores, IBS, AUC, and concordance also support conditional weights
+for competing risks.
 
 Assign `evl.censoring_model = fitted_model` to switch models with the same
 features, or `evl.censoring_model = None` to use reverse Kaplan–Meier from the

@@ -4,6 +4,11 @@ from collections.abc import Callable
 
 import numpy as np
 
+from SurvivalEVAL.evaluations._censoring import (
+    _conditional_weight_predictor,
+    _WeightPredictor,
+)
+from SurvivalEVAL.evaluations.custom_types import CensoringFeatures, CensoringModel
 from SurvivalEVAL.evaluations.util import (
     check_and_convert,
     check_and_convert_event_data,
@@ -12,6 +17,7 @@ from SurvivalEVAL.evaluations.util import (
 from .._concordance_utils import (
     _check_has_any_pairs,
     _ConcordanceCounts,
+    _contributing_anchors,
     _count_directed_risk_pairs,
     _finalize_counts,
     _ipcw_weights,
@@ -45,46 +51,6 @@ def _normalize_time_dependent_method(method: str) -> str:
     return normalized
 
 
-def _select_risk_anchors(
-    event_times: np.ndarray,
-    event_indicators: np.ndarray,
-    tau: float | None,
-) -> tuple[np.ndarray, np.ndarray]:
-    """
-    Return all event anchors and those that require predicted risk scores.
-
-    Every event before the final observed time has a later candidate. Events
-    at the final time require risks only when that block also contains a
-    censored sample. Final event-only blocks can contribute time ties, but the
-    concordance counter never reads their risk columns.
-
-    Parameters
-    ----------
-    event_times : ndarray
-        Observed event or censoring times, one per sample.
-    event_indicators : ndarray
-        Boolean observed-event mask, with True for events and False for censoring.
-    tau : float | None
-        Finite, non-negative truncation time; None leaves times untruncated.
-
-    Returns
-    -------
-    tuple[ndarray, ndarray]
-        Observed-event anchor times and a boolean mask identifying anchors that require risk predictions.
-    """
-    anchor_times = event_times[event_indicators]
-    if anchor_times.size == 0:
-        return anchor_times, np.zeros(0, dtype=bool)
-
-    final_time = np.max(event_times)
-    included = anchor_times < final_time
-    if np.any((event_times == final_time) & ~event_indicators):
-        included |= anchor_times == final_time
-    if tau is not None:
-        included &= anchor_times < tau
-    return anchor_times, included
-
-
 def concordance_time_dependent(
     risk_scores: np.ndarray,
     event_times: np.ndarray,
@@ -94,6 +60,9 @@ def concordance_time_dependent(
     method: str = "Antolini",
     ties: str = "Risk",
     tau: float | None = None,
+    *,
+    censoring_model: CensoringModel | None = None,
+    test_features: CensoringFeatures | None = None,
 ) -> tuple[float, float, float]:
     """
     Calculate the time-dependent concordance index between the predicted risk scores and the true survival times.
@@ -117,10 +86,10 @@ def concordance_time_dependent(
         Binary event indicators: 1 denotes an observed event and 0 denotes a
         censored observation.
     train_event_times : ndarray, shape = (n_train_samples,), optional
-        The true survival times of the training set. Required for "IPCW".
+        Training survival times, required for marginal "IPCW".
     train_event_indicators : ndarray, shape = (n_train_samples,), optional
         Binary training-set event indicators: 1 denotes an observed event and
-        0 denotes a censored observation. Required for "IPCW".
+        0 denotes a censored observation. Required with training survival times.
     method : str, optional, default="Antolini"
         A string indicating the method for constructing the pairs of samples.
         Options are "Antolini" (default), "Naive", or "IPCW".
@@ -128,14 +97,19 @@ def concordance_time_dependent(
         events. If sample i has an observed event at time t_i, it is compared
         with samples whose observed event/censoring time is greater than t_i [1]_.
         "Naive": alias of "Antolini".
-        "IPCW": Antolini-style comparable pairs weighted by inverse probability
-        of censoring weights from the training data [2]_, [3]_.
+        "IPCW": Antolini-style comparable pairs weighted by inverse left-limit
+        censoring survival for both subjects at the anchor time [2]_, [3]_.
     ties : str, optional, default="Risk"
         A string indicating the way ties should be handled.
         Options: "None", "Time", "Risk" (default), or "All"
     tau : float, optional
         Finite, non-negative truncation time. If provided, only event anchors whose observed time is
         strictly before ``tau`` are counted. If None, no truncation is applied.
+
+    censoring_model : CensoringModel or None, optional
+        Fitted model for conditional IPCW. None uses reverse Kaplan–Meier.
+    test_features : ndarray or DataFrame or None, optional
+        Two-dimensional features with one row per test subject, required with a fitted model.
 
     Returns
     -------
@@ -170,6 +144,8 @@ def concordance_time_dependent(
         method,
         ties,
         tau,
+        censoring_model=censoring_model,
+        test_features=test_features,
     )
 
 
@@ -182,6 +158,9 @@ def _concordance_time_dependent(
     method: str = "Antolini",
     ties: str = "Risk",
     tau: float | None = None,
+    *,
+    censoring_model: CensoringModel | None = None,
+    test_features: CensoringFeatures | None = None,
 ) -> tuple[float, float, float]:
     """
     Validate outcomes and evaluate a risk array or a per-sample predictor.
@@ -208,6 +187,10 @@ def _concordance_time_dependent(
         Tie policy: "None", "Time", "Risk", or "All", case-insensitive.
     tau : float | None
         Finite, non-negative truncation time; None leaves times untruncated.
+    censoring_model : CensoringModel or None, optional
+        Fitted model for conditional IPCW.
+    test_features : ndarray or DataFrame or None, optional
+        Covariate rows in test-subject order.
 
     Returns
     -------
@@ -236,9 +219,18 @@ def _concordance_time_dependent(
     ties = _normalize_ties(ties)
     tau = _validate_tau(tau)
 
-    if method == "antolini" or method == "naive":
-        sample_weights = None
-        anchor_pair_weights = None
+    sample_weights = None
+    anchor_pair_weights = None
+    predict_weights = None
+    if method == "ipcw" and censoring_model is not None:
+        predict_weights = _conditional_weight_predictor(
+            censoring_model, test_features, event_times.size
+        )
+        anchors = np.flatnonzero(
+            _contributing_anchors(event_times, event_indicators, tau, ties=ties)
+        )
+        sample_weights = np.ones(event_times.size)
+        sample_weights[anchors] = predict_weights(anchors, event_times[anchors])
     elif method == "ipcw":
         sample_weights = _ipcw_weights(
             event_times,
@@ -261,6 +253,7 @@ def _concordance_time_dependent(
         sample_weights=sample_weights,
         anchor_pair_weights=anchor_pair_weights,
         tau=tau,
+        predict_weights=predict_weights,
     )
 
     _check_has_any_pairs(counts)
@@ -275,6 +268,8 @@ def _time_dependent_risk_counts_from_predictions(
     anchor_pair_weights: np.ndarray | None = None,
     tau: float | None = None,
     tied_tol: float = 1e-8,
+    *,
+    predict_weights: _WeightPredictor | None = None,
 ) -> _ConcordanceCounts:
     """
     Count pairs by ranking risks within equal-event-time groups.
@@ -307,6 +302,8 @@ def _time_dependent_risk_counts_from_predictions(
         Finite, non-negative truncation time; None leaves times untruncated.
     tied_tol : float
         Maximum absolute risk difference treated as a risk tie.
+    predict_weights : callable or None, optional
+        Conditional inverse weights for paired control indices and anchor times.
 
     Returns
     -------
@@ -316,8 +313,10 @@ def _time_dependent_risk_counts_from_predictions(
     if sample_weights is None:
         sample_weights = np.ones(event_times.shape[0], dtype=float)
 
-    _, included = _select_risk_anchors(event_times, event_indicators, tau)
-    anchor_indices = np.flatnonzero(event_indicators)[included]
+    # Time ties contribute without reading a risk column.
+    anchor_indices = np.flatnonzero(
+        _contributing_anchors(event_times, event_indicators, tau)
+    )
     anchor_indices = anchor_indices[
         np.argsort(event_times[anchor_indices], kind="stable")
     ]
@@ -381,12 +380,14 @@ def _time_dependent_risk_counts_from_predictions(
                 range_weights = _grouped_risk_weights(
                     weight_trees, group_starts[:stop], group_ends[:stop], ranks
                 )
-                pair_weights = (
-                    sample_weights[batch] if anchor_pair_weights is None else 1.0
-                )
-                discordant, risk_ties, concordant = np.sum(
-                    range_weights.sum(axis=2) * pair_weights, axis=1
-                )
+                if predict_weights is not None:
+                    control_weights = predict_weights(
+                        np.repeat(batch, stop), np.tile(target_times[:stop], batch.size)
+                    ).reshape(batch.size, stop)
+                    range_weights *= control_weights
+                elif anchor_pair_weights is None:
+                    range_weights *= sample_weights[batch, None]
+                discordant, risk_ties, concordant = range_weights.sum(axis=(1, 2))
                 counts.discordant += discordant
                 counts.risk_tie_pairs += risk_ties
                 counts.concordant += concordant
@@ -520,6 +521,8 @@ def _time_dependent_risk_counts(
     anchor_pair_weights: np.ndarray | None = None,
     tau: float | None = None,
     tied_tol: float = 1e-8,
+    *,
+    predict_weights: _WeightPredictor | None = None,
 ) -> _ConcordanceCounts:
     """
     Count Antolini-style time-dependent concordance pairs.
@@ -544,6 +547,8 @@ def _time_dependent_risk_counts(
         strictly before ``tau`` are counted. If None, no truncation is applied.
     tied_tol : float, optional, default=1e-8
         Absolute tolerance for risk-score ties.
+    predict_weights : callable or None, optional
+        Conditional inverse weights for paired control indices and anchor times.
 
     Returns
     -------
@@ -574,12 +579,18 @@ def _time_dependent_risk_counts(
         if candidate_indices.shape[0] == 0:
             continue
 
+        if predict_weights is not None:
+            control_weights = predict_weights(
+                candidate_indices,
+                np.full(candidate_indices.size, event_times[block[0]]),
+            )
+        else:
+            control_weights = sample_weights[candidate_indices]
+
         for anchor_index in event_anchors:
             anchor_col = anchor_col_by_sample[anchor_index]
             if anchor_pair_weights is None:
-                pair_weights = (
-                    sample_weights[anchor_index] * sample_weights[candidate_indices]
-                )
+                pair_weights = sample_weights[anchor_index] * control_weights
             else:
                 pair_weights = np.full(
                     candidate_indices.shape[0],
