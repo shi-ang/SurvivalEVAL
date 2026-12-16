@@ -229,7 +229,7 @@ def _concordance_time_dependent(
         anchors = np.flatnonzero(
             _contributing_anchors(event_times, event_indicators, tau, ties=ties)
         )
-        sample_weights = np.zeros(event_times.size)
+        sample_weights = np.ones(event_times.size)
         sample_weights[anchors] = predict_weights(anchors, event_times[anchors])
     elif method == "ipcw":
         sample_weights = _ipcw_weights(

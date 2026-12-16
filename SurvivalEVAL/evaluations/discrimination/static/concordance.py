@@ -144,14 +144,15 @@ def concordance(
     ties = _normalize_ties(ties)
     tau = _validate_tau(tau)
 
+    # Float32 rounding can widen the 1e-8 risk-tie tolerance.
+    risks = np.negative(predicted_times, dtype=float)
     if method in {"harrell", "naive"}:
-        risks = -predicted_times
         counts = _right_censored_risk_counts(
             event_indicators, event_times, risks, tau=tau
         )
     elif method in {"uno", "ipcw"} and censoring_model is not None:
         counts = _conditional_static_counts(
-            -predicted_times,
+            risks,
             event_times,
             event_indicators,
             ~event_indicators,
@@ -173,7 +174,7 @@ def concordance(
         counts = _right_censored_risk_counts(
             event_indicators,
             event_times,
-            -predicted_times,
+            risks,
             sample_weights=ipcw_weights,
             anchor_pair_weights=np.square(ipcw_weights),
             tau=tau,
@@ -194,8 +195,7 @@ def concordance(
         )
         if np.isinf(km_linear_zero):
             km_linear_zero = max(km_model.survival_times)
-        predicted_times = np.clip(predicted_times, a_max=km_linear_zero, a_min=None)
-        risks = -1 * predicted_times
+        np.maximum(risks, -km_linear_zero, out=risks)
 
         censor_times = event_times[~event_indicators]
         partial_weights = np.ones_like(event_indicators, dtype=float)
@@ -691,7 +691,7 @@ def _conditional_static_counts(
     Returns
     -------
     _ConcordanceCounts
-        Weighted risk counts and retained same-time event counts.
+        Weighted risk counts and same-time event counts.
     """
     counts = _ConcordanceCounts()
     eligible = selected & _is_before_tau(times, tau)
@@ -721,6 +721,8 @@ def _conditional_static_counts(
         stop = np.searchsorted(competitor_times, time, side="right")
         include_time_ties = ties in {"time", "all"} and anchors.size > 1
         if rows.size == anchors.size and stop == 0 and not include_time_ties:
+            # Count discarded ties for the no-pairs check without querying G.
+            counts.time_tie_pairs += anchors.size * (anchors.size - 1) // 2
             continue
 
         weights = predict_weights(rows, np.full(rows.size, time, dtype=times.dtype))

@@ -61,7 +61,8 @@ def _ipcw_weights(
     Returns
     -------
     weights : ndarray, shape (n_samples,)
-        1/G(t-) for contributing anchors; zero elsewhere. Directed comparable
+        1/G(t-) for contributing anchors and one elsewhere so discarded
+        time ties remain visible to the no-pairs check. Directed comparable
         pairs receive the square of the anchor weight. Same-time event pairs
         receive the product of their weights when the tie policy retains them.
 
@@ -79,7 +80,7 @@ def _ipcw_weights(
     contributing = _contributing_anchors(event_times, event_indicators, tau, ties=ties)
     censoring_model = KaplanMeier(train_times, train_events, reverse=True)
     survival = censoring_model.predict(event_times[contributing], side="left")
-    weights = np.zeros(event_times.shape, dtype=float)
+    weights = np.ones(event_times.shape, dtype=float)
     weights[contributing] = _inverse_censoring_weights(survival)
     return weights
 
