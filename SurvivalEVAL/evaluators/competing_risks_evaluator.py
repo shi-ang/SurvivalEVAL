@@ -452,8 +452,8 @@ class CompetingRisksEvaluator(_WithCensoringModel):
             Tie policy from ``concordance_cr_per_event``. Risk ties receive
             half credit by default; selected-cause event-time ties are excluded.
         method : {"Naive", "IPCW"}, default="Naive"
-            Unit pair weights or inverse censoring weights estimated from
-            the training outcomes supplied at initialization.
+            Unit pair weights or inverse censoring weights from a fitted model
+            or reverse Kaplan–Meier estimated from training outcomes.
         control_definition : {"NotCase", "EventFree"}, default="NotCase"
             NotCase includes competing events before or at each anchor time
             as controls; EventFree excludes them. Both include later subjects
@@ -503,6 +503,8 @@ class CompetingRisksEvaluator(_WithCensoringModel):
             tau=tau,
             reduction=reduction,
             return_details=return_details,
+            censoring_model=self.censoring_model,
+            test_features=self.test_features,
         )
 
     def concordance_per_event(
@@ -529,7 +531,7 @@ class CompetingRisksEvaluator(_WithCensoringModel):
         ties : {"None", "Time", "Risk", "All"}, default="Risk"
             Tie policy; see ``concordance``.
         method : {"Naive", "IPCW"}, default="Naive"
-            Unit pair weights or training-based inverse censoring weights.
+            Unit pair weights or inverse censoring weights. See ``concordance``.
         control_definition : {"NotCase", "EventFree"}, default="NotCase"
             Control definition at each selected-cause anchor time; see
             ``concordance``. Independent of the prediction target_time.
@@ -574,6 +576,8 @@ class CompetingRisksEvaluator(_WithCensoringModel):
             ties=ties,
             tau=tau,
             event_of_interest=event_of_interest,
+            censoring_model=self.censoring_model,
+            test_features=self.test_features,
         )
 
     def auc(

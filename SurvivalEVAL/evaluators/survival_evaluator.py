@@ -170,7 +170,7 @@ class SurvivalEvaluator(_WithCensoringModel, _BaseSurvivalEvaluator):
             with samples whose observed event/censoring time is greater than t_i.
             "Naive": alias of "Harrell".
             "Uno": Harrell-style comparable pairs weighted by inverse probability
-            of censoring weights from the training data.
+            of censoring weights from a fitted model or reverse Kaplan–Meier.
             "IPCW": alias of "Uno".
             "Margin": the pairs are constructed between all samples. A best-guess
             time for the censored samples will be calculated and used to construct
@@ -207,10 +207,10 @@ class SurvivalEvaluator(_WithCensoringModel, _BaseSurvivalEvaluator):
            12, 4472. https://doi.org/10.1038/s41598-022-08601-6
         """
         method = method.lower()
-        if self._NO_CENSOR:
+        use_model = method in {"uno", "ipcw"} and self.censoring_model is not None
+        if self._NO_CENSOR and not use_model:
             method = "harrell"
-
-        if method in {"margin", "uno", "ipcw"}:
+        elif method in {"margin", "uno", "ipcw"} and not use_model:
             self._error_trainset(f"{method} concordance")
 
         return concordance(
@@ -222,6 +222,8 @@ class SurvivalEvaluator(_WithCensoringModel, _BaseSurvivalEvaluator):
             method=method,
             ties=ties,
             tau=tau,
+            censoring_model=self.censoring_model,
+            test_features=self.test_features,
         )
 
     def concordance_time_dependent(
@@ -261,7 +263,7 @@ class SurvivalEvaluator(_WithCensoringModel, _BaseSurvivalEvaluator):
             with samples whose observed event/censoring time is greater than t_i.
             "Naive": alias of "Antolini".
             "IPCW": Antolini-style comparable pairs weighted by inverse probability
-            of censoring weights from the training data.
+            of censoring weights from the fitted censoring model or reverse Kaplan–Meier.
         risks : str, default="Survival"
             A string indicating the type of risk scores to be used for concordance calculation.
             Options are "Survival" (default) and "Hazard".
@@ -296,7 +298,8 @@ class SurvivalEvaluator(_WithCensoringModel, _BaseSurvivalEvaluator):
         """
         risks = risks.lower()
 
-        if self._NO_CENSOR:
+        conditional_ipcw = self.censoring_model is not None and method.lower() == "ipcw"
+        if self._NO_CENSOR and not conditional_ipcw:
             method = "antolini"
 
         method = _normalize_time_dependent_method(method)
@@ -306,7 +309,7 @@ class SurvivalEvaluator(_WithCensoringModel, _BaseSurvivalEvaluator):
             error = "Risks must be 'Survival' or 'Hazard', " f"got '{risks}' instead"
             raise ValueError(error)
 
-        if method == "ipcw":
+        if method == "ipcw" and not conditional_ipcw:
             self._error_trainset("IPCW time-dependent concordance")
 
         return _concordance_time_dependent(
@@ -318,6 +321,8 @@ class SurvivalEvaluator(_WithCensoringModel, _BaseSurvivalEvaluator):
             method=method,
             ties=ties,
             tau=tau,
+            censoring_model=self.censoring_model,
+            test_features=self.test_features,
         )
 
     def auc(self, target_time: Numeric | None = None, method: str = "Naive") -> float:
@@ -1324,23 +1329,3 @@ class SurvivalEvaluator(_WithCensoringModel, _BaseSurvivalEvaluator):
             q=q,
         )
         return results.p_value, results.test_statistic
-
-    def _error_trainset(self, method_name: str) -> None:
-        """
-        Require training outcomes for a metric that estimates censoring or event distributions.
-
-        Parameters
-        ----------
-        method_name : str
-            Metric name to include in the missing-training-data error.
-
-        Raises
-        ------
-        TypeError
-            If the training outcomes required by the metric are unavailable.
-        """
-        if (self.train_event_times is None) or (self.train_event_indicators is None):
-            raise TypeError(
-                "Train set information is missing. "
-                f"Evaluator cannot perform {method_name} evaluation."
-            )

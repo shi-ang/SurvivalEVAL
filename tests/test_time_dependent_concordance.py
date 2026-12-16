@@ -7,10 +7,10 @@ import SurvivalEVAL.evaluations.discrimination.distributional.time_dependent_con
 from SurvivalEVAL import SurvivalEvaluator
 from SurvivalEVAL.evaluations.discrimination._concordance_utils import (
     _ConcordanceCounts,
+    _contributing_anchors,
     _finalize_counts,
 )
 from SurvivalEVAL.evaluations.discrimination.distributional.time_dependent_concordance import (
-    _select_risk_anchors,
     _time_dependent_risk_counts,
     _time_dependent_risk_counts_from_predictions,
     concordance_time_dependent,
@@ -54,7 +54,7 @@ def _reference_risk_anchor_mask(event_times, event_indicators, tau):
         )
         if has_candidate:
             included_by_sample[same_time & event_indicators] = True
-    return anchor_times, included_by_sample[event_indicators]
+    return included_by_sample
 
 
 def _brute_time_dependent_counts(
@@ -454,14 +454,9 @@ def test_select_risk_anchors_matches_reference_on_randomized_inputs():
         event_indicators[int(rng.integers(0, n_samples))] = True
         tau = None if rng.random() < 0.5 else float(rng.integers(1, 9))
 
-        expected_times, expected_mask = _reference_risk_anchor_mask(
-            event_times, event_indicators, tau
-        )
-        actual_times, actual_mask = _select_risk_anchors(
-            event_times, event_indicators, tau
-        )
+        expected_mask = _reference_risk_anchor_mask(event_times, event_indicators, tau)
+        actual_mask = _contributing_anchors(event_times, event_indicators, tau)
 
-        np.testing.assert_array_equal(actual_times, expected_times)
         np.testing.assert_array_equal(actual_mask, expected_mask)
 
 

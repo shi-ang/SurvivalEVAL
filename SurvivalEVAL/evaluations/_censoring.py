@@ -9,6 +9,8 @@ import pandas as pd
 from SurvivalEVAL.evaluations.custom_types import CensoringFeatures, CensoringModel
 from SurvivalEVAL.evaluations.util import _inverse_censoring_weights
 
+_WeightPredictor = Callable[[np.ndarray, np.ndarray], np.ndarray]
+
 
 def _check_test_features(
     test_features: CensoringFeatures | None, n_samples: int
@@ -68,7 +70,7 @@ def _conditional_weights(
 
 def _conditional_weight_predictor(
     model: CensoringModel, test_features: CensoringFeatures | None, n_samples: int
-) -> Callable[[np.ndarray, np.ndarray], np.ndarray]:
+) -> _WeightPredictor:
     features = _validate_censoring_inputs(model, test_features)
     _check_test_features(features, n_samples)
     return partial(_conditional_weights, model, features)

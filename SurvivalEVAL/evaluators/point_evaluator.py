@@ -130,7 +130,7 @@ class PointEvaluator(_WithCensoringModel):
             with samples whose observed event/censoring time is greater than t_i.
             "Naive": alias of "Harrell".
             "Uno": Harrell-style comparable pairs weighted by inverse probability
-            of censoring weights from the training data.
+            of censoring weights from a fitted model or reverse Kaplan–Meier.
             "IPCW": alias of "Uno".
             "Margin": the pairs are constructed between all samples. A best-guess
             time for the censored samples will be calculated and used to construct
@@ -167,10 +167,10 @@ class PointEvaluator(_WithCensoringModel):
            12, 4472. https://doi.org/10.1038/s41598-022-08601-6
         """
         method = method.lower()
-        if self._NO_CENSOR:
+        use_model = method in {"uno", "ipcw"} and self.censoring_model is not None
+        if self._NO_CENSOR and not use_model:
             method = "harrell"
-
-        if method in {"margin", "uno", "ipcw"}:
+        elif method in {"margin", "uno", "ipcw"} and not use_model:
             self._error_trainset(f"{method} concordance")
 
         return concordance(
@@ -182,6 +182,8 @@ class PointEvaluator(_WithCensoringModel):
             method=method,
             ties=ties,
             tau=tau,
+            censoring_model=self.censoring_model,
+            test_features=self.test_features,
         )
 
     def mae(
@@ -422,23 +424,3 @@ class PointEvaluator(_WithCensoringModel):
             q=q,
         )
         return results.p_value, results.test_statistic
-
-    def _error_trainset(self, method_name: str) -> None:
-        """
-        Require training outcomes for a metric that estimates censoring or event distributions.
-
-        Parameters
-        ----------
-        method_name : str
-            Metric name to include in the missing-training-data error.
-
-        Raises
-        ------
-        TypeError
-            If the training outcomes required by the metric are unavailable.
-        """
-        if (self.train_event_times is None) or (self.train_event_indicators is None):
-            raise TypeError(
-                "Train set information is missing. "
-                f"Evaluator cannot perform {method_name} evaluation."
-            )

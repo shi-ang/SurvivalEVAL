@@ -4,6 +4,11 @@ from collections.abc import Iterator
 
 import numpy as np
 
+from SurvivalEVAL.evaluations._censoring import (
+    _conditional_weight_predictor,
+    _WeightPredictor,
+)
+from SurvivalEVAL.evaluations.custom_types import CensoringFeatures, CensoringModel
 from SurvivalEVAL.evaluations.util import (
     _check_control_definition,
     _inverse_censoring_weights,
@@ -17,6 +22,7 @@ from SurvivalEVAL.nonparametric_estimator.single_event import (
 
 from .._concordance_utils import (
     _check_has_any_pairs,
+    _concordance_ratio,
     _ConcordanceCounts,
     _count_directed_risk_pairs,
     _FenwickTree,
@@ -39,6 +45,9 @@ def concordance(
     method: str = "Harrell",
     ties: str = "Risk",
     tau: float | None = None,
+    *,
+    censoring_model: CensoringModel | None = None,
+    test_features: CensoringFeatures | None = None,
 ) -> tuple[float, float, float]:
     """
     Calculate the concordance index between the predicted survival times and the true survival times.
@@ -54,12 +63,10 @@ def concordance(
         Binary event indicators: 1 denotes an observed event and 0 denotes a
         censored observation.
     train_event_times : ndarray, shape = (n_train_samples,), optional
-        The true survival times of the training set. Required for "Uno",
-        "IPCW", and "Margin".
+        Training survival times. Required for "Margin" and for marginal "Uno"/"IPCW".
     train_event_indicators : ndarray, shape = (n_train_samples,), optional
         Binary training-set event indicators: 1 denotes an observed event and
-        0 denotes a censored observation. Required for "Uno", "IPCW", and
-        "Margin".
+        0 denotes a censored observation. Required with training survival times.
     method : str, optional, default="Harrell"
         A string indicating the method for constructing the pairs of samples.
         Options are "Harrell" (default), "Naive", "Uno", "IPCW", or "Margin".
@@ -67,8 +74,9 @@ def concordance(
         events. If sample i has an observed event at time t_i, it is compared
         with samples whose observed event/censoring time is greater than t_i [1]_.
         "Naive": alias of "Harrell".
-        "Uno": Harrell-style comparable pairs weighted by inverse probability
-        of censoring weights from the training data, using 1/G(anchor_time-)^2 [2]_.
+        "Uno": Harrell-style comparable pairs weighted by inverse censoring
+        survival for both subjects at the anchor time. Reverse Kaplan–Meier
+        gives the marginal weight 1/G(anchor_time-)^2 [2]_.
         Reverse KM retains its linear tail beyond training follow-up; required
         censoring probabilities must be finite and positive.
         "IPCW": alias of "Uno".
@@ -88,6 +96,10 @@ def concordance(
         Finite, non-negative truncation time. If provided, only pairs whose effective earlier or
         anchor time is strictly before ``tau`` are counted. If None, no
         truncation is applied. For truncated IPCW concordance, see [2]_.
+    censoring_model : CensoringModel or None, optional
+        Fitted model for conditional "Uno"/"IPCW" [4]_. None uses reverse Kaplan–Meier.
+    test_features : ndarray or DataFrame or None, optional
+        Two-dimensional features with one row per test subject, required with a fitted model.
 
     Returns
     -------
@@ -113,6 +125,10 @@ def concordance(
        "Learning accurate personalized survival models for predicting hospital
        discharge and mortality of COVID-19 patients". Scientific Reports,
        12, 4472. https://doi.org/10.1038/s41598-022-08601-6
+    .. [4] Gerds, T. A.; Kattan, M. W.; Schumacher, M.; Yu, C. (2013).
+       "Estimating a time-dependent concordance index for survival prediction
+       models with covariate dependent censoring". Statistics in Medicine,
+       32(13), 2173-2184. https://doi.org/10.1002/sim.5681
     """
     predicted_times = check_and_convert(predicted_times)
     event_times, event_indicators = check_and_convert_event_data(
@@ -128,12 +144,24 @@ def concordance(
     ties = _normalize_ties(ties)
     tau = _validate_tau(tau)
 
-    if method == "harrell" or method == "naive":
-        risks = -1 * predicted_times
+    if method in {"harrell", "naive"}:
+        risks = -predicted_times
         counts = _right_censored_risk_counts(
             event_indicators, event_times, risks, tau=tau
         )
-    elif method == "uno" or method == "ipcw":
+    elif method in {"uno", "ipcw"} and censoring_model is not None:
+        counts = _conditional_static_counts(
+            -predicted_times,
+            event_times,
+            event_indicators,
+            ~event_indicators,
+            _conditional_weight_predictor(
+                censoring_model, test_features, event_times.size
+            ),
+            ties,
+            tau,
+        )
+    elif method in {"uno", "ipcw"}:
         ipcw_weights = _ipcw_weights(
             event_times,
             event_indicators,
@@ -145,7 +173,7 @@ def concordance(
         counts = _right_censored_risk_counts(
             event_indicators,
             event_times,
-            -1 * predicted_times,
+            -predicted_times,
             sample_weights=ipcw_weights,
             anchor_pair_weights=np.square(ipcw_weights),
             tau=tau,
@@ -204,6 +232,9 @@ def concordance_cr_per_event(
     ties: str = "Risk",
     tau: float | None = None,
     event_of_interest: int = 1,
+    *,
+    censoring_model: CensoringModel | None = None,
+    test_features: CensoringFeatures | None = None,
 ) -> tuple[float, float, float]:
     """
     Calculate concordance for one cause in the presence of competing risks.
@@ -221,12 +252,12 @@ def concordance_cr_per_event(
         for the selected cause, and other positive labels for competing events.
     train_event_times, train_event_indicators : array-like, optional
         Training outcomes with the same label convention. Both are required
-        for IPCW. All positive labels denote observed events when fitting
+        for marginal IPCW. All positive labels denote observed events when fitting
         the censoring distribution; competing events are not censorings.
     method : {"Naive", "IPCW"}, default="Naive"
-        Naive uses unit pair weights. IPCW uses reverse Kaplan-Meier
-        censoring survival G from the training data: weight 1/G(T_i-)^2 for
-        type A pairs and 1/(G(T_i-) G(T_j-)) for type B pairs [1]_.
+        Naive uses unit pair weights. IPCW uses inverse left-limit censoring
+        survival for both subjects at the anchor time for type A pairs, or at
+        their own times for type B pairs [1]_.
     control_definition : {"NotCase", "EventFree"}, default="NotCase"
         NotCase includes competing events before or at each anchor time as
         controls. EventFree excludes them. Both include subjects observed
@@ -243,6 +274,10 @@ def concordance_cr_per_event(
         None applies no truncation. This does not change the supplied risks.
     event_of_interest : int, default=1
         Positive integer cause label to evaluate.
+    censoring_model : CensoringModel or None, optional
+        Fitted model for conditional IPCW. None uses reverse Kaplan–Meier.
+    test_features : ndarray or DataFrame or None, optional
+        Two-dimensional features with one row per test subject, required with a fitted model.
 
     Returns
     -------
@@ -268,12 +303,14 @@ def concordance_cr_per_event(
     at tau. Time/All additionally support selected-cause time ties according
     to SurvivalEVAL's existing convention.
 
-    IPCW assumes independent censoring for the marginal censoring estimator.
+    IPCW assumes independent censoring conditional on the supplied features,
+    or marginally when using reverse Kaplan–Meier.
     As in ``concordance``, evaluate left-limit G(t-) with the events-first
     convention for training ties, retaining linear tail extrapolation beyond follow-up.
     Nonpositive or nonfinite G at a contributing observation raises ValueError;
     excluded anchors and unused comparators do not require G.
-    Counting takes O(n log n) time and O(n) memory without constructing pairs.
+    Counting uses O(n) working memory. Conditional weights can require O(n²)
+    work, while marginal IPCW and Naive take O(n log n) time.
     The method is described in [1]_.
 
     References
@@ -299,8 +336,13 @@ def concordance_cr_per_event(
     ties = _normalize_ties(ties)
     tau = _validate_tau(tau)
     include_competing = _check_control_definition(control_definition)
-    censoring_survival = _cr_censoring_survival(
-        times, train_event_times, train_event_indicators, method
+    censoring = _cr_censoring(
+        times,
+        train_event_times,
+        train_event_indicators,
+        method,
+        censoring_model,
+        test_features,
     )
 
     counts = _competing_risk_counts(
@@ -309,7 +351,7 @@ def concordance_cr_per_event(
         events,
         event_of_interest,
         include_competing,
-        censoring_survival,
+        censoring,
         ties,
         tau,
     )
@@ -329,6 +371,9 @@ def concordance_cr(
     tau: float | None = None,
     reduction: str = "mean",
     return_details: bool = False,
+    *,
+    censoring_model: CensoringModel | None = None,
+    test_features: CensoringFeatures | None = None,
 ) -> float | tuple[float, dict]:
     """
     Summarize competing-risks concordance across all predicted causes.
@@ -346,7 +391,7 @@ def concordance_cr(
     event_indicators : array-like, shape (n_samples,)
         Integer labels from 0 through n_causes; 0 denotes censoring.
     train_event_times, train_event_indicators : array-like, optional
-        Training outcomes, required for IPCW. All positive training labels
+        Training outcomes, required for marginal IPCW. All positive training labels
         denote observed events when fitting censoring survival.
     method : {"Naive", "IPCW"}, default="Naive"
         Unit pair weights or censoring weights. See ``concordance_cr_per_event``.
@@ -366,6 +411,10 @@ def concordance_cr(
         Also return dictionaries ``per_event_scores``,
         ``per_event_concordant_pairs`` and ``per_event_total_pairs``, keyed
         by cause label.
+    censoring_model : CensoringModel or None, optional
+        Fitted model for conditional IPCW. None uses reverse Kaplan–Meier.
+    test_features : ndarray or DataFrame or None, optional
+        Two-dimensional features with one row per test subject, required with a fitted model.
 
     Returns
     -------
@@ -385,7 +434,7 @@ def concordance_cr(
     assigned a chance score. Causes with no retained pairs have zero weight
     under pooled reduction, which is NaN if all causes have zero pair counts.
     Every predicted cause is included in the details, even if unobserved or
-    excluded by tau. The IPCW censoring model is fitted once for all causes.
+    excluded by tau. All causes share one censoring model.
 
     References
     ----------
@@ -409,8 +458,13 @@ def concordance_cr(
     ties = _normalize_ties(ties)
     tau = _validate_tau(tau)
     include_competing = _check_control_definition(control_definition)
-    censoring_survival = _cr_censoring_survival(
-        times, train_event_times, train_event_indicators, method
+    censoring = _cr_censoring(
+        times,
+        train_event_times,
+        train_event_indicators,
+        method,
+        censoring_model,
+        test_features,
     )
 
     per_event_results = np.empty((risks.shape[1], 3), dtype=float)
@@ -421,7 +475,7 @@ def concordance_cr(
             events,
             k + 1,
             include_competing,
-            censoring_survival,
+            censoring,
             ties,
             tau,
         )
@@ -430,8 +484,7 @@ def concordance_cr(
     if reduction == "mean":
         score = float(scores.mean())
     else:
-        total_pairs = total.sum()
-        score = float(concordant.sum() / total_pairs) if total_pairs else float("nan")
+        score = _concordance_ratio(concordant.sum(), total.sum())
     if not return_details:
         return score
     return score, {
@@ -443,14 +496,16 @@ def concordance_cr(
     }
 
 
-def _cr_censoring_survival(
+def _cr_censoring(
     event_times: np.ndarray,
     train_event_times: np.ndarray | None,
     train_event_indicators: np.ndarray | None,
     method: str,
-) -> np.ndarray | None:
+    censoring_model: CensoringModel | None,
+    test_features: CensoringFeatures | None,
+) -> np.ndarray | _WeightPredictor | None:
     """
-    Validate the method and return G(t-) for IPCW, or None for Naive.
+    Prepare the marginal curve or conditional predictor for competing risks.
 
     Fit reverse Kaplan-Meier on validated training outcomes, treating all
     positive cause labels as observed events. Return censoring survival at
@@ -465,18 +520,27 @@ def _cr_censoring_survival(
     train_event_indicators : ndarray | None
         Training status labels, with 0 for censoring and positive labels for observed events.
     method : str
-        Scoring method, "Naive" or "IPCW", case-insensitive; single-event AUROC also accepts "Uno".
+        Scoring method, "Naive" or "IPCW", case-insensitive.
+    censoring_model : CensoringModel or None
+        Optional fitted conditional model.
+    test_features : ndarray or DataFrame or None
+        Covariate rows aligned to event_times.
 
     Returns
     -------
-    ndarray | None
-        Censoring survival just before each observed time, or None for the naive method.
+    ndarray, callable or None
+        Marginal survival at observed times, a conditional inverse-weight
+        predictor for paired subject indices and times, or None for Naive.
     """
     method = method.lower()
     if method not in {"naive", "ipcw"}:
         raise ValueError("method must be 'Naive' or 'IPCW'.")
     if method == "naive":
         return None
+    if censoring_model is not None:
+        return _conditional_weight_predictor(
+            censoring_model, test_features, event_times.size
+        )
     if train_event_times is None or train_event_indicators is None:
         raise ValueError("Training event times and indicators are required for IPCW.")
     train_times, train_events = check_and_convert_event_data(
@@ -493,12 +557,12 @@ def _competing_risk_counts(
     event_indicators: np.ndarray,
     event_of_interest: int,
     include_competing: bool,
-    censoring_survival: np.ndarray | None = None,
+    censoring: np.ndarray | _WeightPredictor | None = None,
     ties: str = "risk",
     tau: float | None = None,
 ) -> _ConcordanceCounts:
     """
-    Count validated competing-risk pairs in O(n log n) time and O(n) memory.
+    Count validated competing-risk pairs.
 
     Parameters
     ----------
@@ -508,8 +572,9 @@ def _competing_risk_counts(
         Selected positive cause label.
     include_competing : bool
         Include competing events before or at the anchor time as controls.
-    censoring_survival : ndarray, shape (n_samples,), optional
-        Marginal censoring survival G(t-) at observed times. None uses unit weights.
+    censoring : ndarray, callable or None, optional
+        Marginal survival at observed times, a conditional inverse-weight
+        predictor, or None for unit weights.
     ties : str, default="risk"
         Normalized tie policy; controls which observations need positive G(t-).
     tau : float, optional
@@ -525,9 +590,20 @@ def _competing_risk_counts(
     predicted_risks = predicted_risks.astype(float, copy=False)
     selected = event_indicators == event_of_interest
     competing = include_competing & (event_indicators > 0) & ~selected
+    if callable(censoring):
+        return _conditional_static_counts(
+            predicted_risks,
+            event_times,
+            selected,
+            event_indicators == 0,
+            censoring,
+            ties,
+            tau,
+            competing=competing,
+        )
     same_time_comparators = ~selected if include_competing else event_indicators == 0
     sample_weights = np.ones(event_times.shape, dtype=float)
-    if censoring_survival is not None:
+    if censoring is not None:
         anchors = selected & _is_before_tau(event_times, tau)
         # Every non-final anchor has type A comparators. Final anchors can
         # still contribute through same-time controls or earlier competitors.
@@ -547,7 +623,7 @@ def _competing_risk_counts(
         needed = contributing.copy()
         if np.any(contributing):
             needed |= competing & (event_times < event_times[contributing].max())
-        sample_weights[needed] = _inverse_censoring_weights(censoring_survival[needed])
+        sample_weights[needed] = _inverse_censoring_weights(censoring[needed])
 
     counts = _right_censored_risk_counts(
         selected,
@@ -580,6 +656,95 @@ def _competing_risk_counts(
         for j in block[competing[block]]:
             tree.add(int(risk_ranks[j]), sample_weights[j])
             candidate_total += sample_weights[j]
+    return counts
+
+
+def _conditional_static_counts(
+    risks: np.ndarray,
+    times: np.ndarray,
+    selected: np.ndarray,
+    censored: np.ndarray,
+    predict_weights: _WeightPredictor,
+    ties: str,
+    tau: float | None,
+    *,
+    competing: np.ndarray | None = None,
+) -> _ConcordanceCounts:
+    """
+    Count fixed-risk pairs using one set of censoring weights per anchor time.
+
+    Parameters
+    ----------
+    risks, times : ndarray, shape (n_samples,)
+        Risk scores and observed times, respectively.
+    selected, censored : ndarray of bool, shape (n_samples,)
+        Selected events and censorings. Selected events can anchor pairs.
+    predict_weights : callable
+        Returns inverse censoring survival for paired subject indices and times.
+    ties : str
+        Normalized tie policy.
+    tau : float or None
+        Strict anchor cutoff.
+    competing : ndarray of bool or None, optional
+        Competing events eligible as controls at and after their own event time.
+
+    Returns
+    -------
+    _ConcordanceCounts
+        Weighted risk counts and retained same-time event counts.
+    """
+    counts = _ConcordanceCounts()
+    eligible = selected & _is_before_tau(times, tau)
+    if not np.any(eligible):
+        return counts
+
+    # NotCase controls keep their own event-time weight for every later anchor.
+    last_anchor = times[eligible].max()
+    competitor_rows = np.empty(0, dtype=int)
+    if competing is not None:
+        competitor_rows = np.flatnonzero(competing & (times <= last_anchor))
+        competitor_rows = competitor_rows[np.argsort(times[competitor_rows])]
+    competitor_times = times[competitor_rows]
+    competitor_weights = predict_weights(competitor_rows, competitor_times)
+    lower = risks - 1e-8
+    upper = risks + 1e-8
+
+    for block, later_rows in _iter_time_blocks(times):
+        time = times[block[0]]
+        if time > last_anchor:
+            break
+        anchors = block[selected[block]]
+        if anchors.size == 0:
+            continue
+
+        rows = np.concatenate((anchors, block[censored[block]], later_rows))
+        stop = np.searchsorted(competitor_times, time, side="right")
+        include_time_ties = ties in {"time", "all"} and anchors.size > 1
+        if rows.size == anchors.size and stop == 0 and not include_time_ties:
+            continue
+
+        weights = predict_weights(rows, np.full(rows.size, time, dtype=times.dtype))
+        anchor_weights = weights[: anchors.size]
+        if include_time_ties:
+            counts.time_tie_pairs += _same_time_pair_weight(anchor_weights)
+
+        controls = rows[anchors.size :]
+        control_weights = weights[anchors.size :]
+        if stop:
+            controls = np.concatenate((controls, competitor_rows[:stop]))
+            control_weights = np.concatenate(
+                (control_weights, competitor_weights[:stop])
+            )
+        control_risks = risks[controls]
+        for anchor, weight in zip(anchors, anchor_weights):
+            concordant = control_risks < lower[anchor]
+            discordant = control_risks > upper[anchor]
+            counts.concordant += weight * control_weights[concordant].sum()
+            counts.discordant += weight * control_weights[discordant].sum()
+            counts.risk_tie_pairs += (
+                weight * control_weights[~(concordant | discordant)].sum()
+            )
+
     return counts
 
 

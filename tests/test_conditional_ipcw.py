@@ -13,6 +13,10 @@ from SurvivalEVAL import (
     SingleTimeEvaluator,
     SurvivalEvaluator,
     brier_multiple_points_cr,
+    concordance,
+    concordance_cr,
+    concordance_cr_per_event,
+    concordance_time_dependent,
     mean_error,
 )
 from SurvivalEVAL.nonparametric_estimator.single_event import KaplanMeier
@@ -79,13 +83,13 @@ def test_ipcw_scores_match_reference(cohort, conditional):
     marginal = SurvivalEvaluator(survival, grid, times, causes > 0, times, causes > 0)
     if conditional:
         reference_times, reference_causes, reference_train = true_times, true_causes, {}
-        auc_method, error_method = "Naive", "Uncensored"
+        reference_method, error_method = "Naive", "Uncensored"
         assert actual.brier_score(target) != pytest.approx(marginal.brier_score(target))
         assert actual.auc(target, "IPCW") != pytest.approx(marginal.auc(target, "IPCW"))
     else:
         reference_times, reference_causes = times, causes
         reference_train = {"train_event_times": times, "train_event_indicators": causes}
-        auc_method, error_method = "IPCW", "IPCW-D"
+        reference_method, error_method = "IPCW", "IPCW-D"
 
     single_train = dict(reference_train)
     if single_train:
@@ -98,7 +102,7 @@ def test_ipcw_scores_match_reference(cohort, conditional):
         expected_ibs
     )
     assert actual_single.brier_score() == pytest.approx(reference.brier_score(target))
-    expected_auc = reference.auc(target, auc_method)
+    expected_auc = reference.auc(target, reference_method)
     assert actual.auroc(target, "Uno") == pytest.approx(expected_auc)
     assert actual_single.auc("IPCW") == pytest.approx(expected_auc)
 
@@ -106,6 +110,26 @@ def test_ipcw_scores_match_reference(cohort, conditional):
         expected = getattr(reference, name)(method=error_method)
         assert getattr(actual, name)(method="IPCW-D") == pytest.approx(expected)
         assert getattr(actual_point, name)(method="IPCW-D") == pytest.approx(expected)
+
+    expected_c = reference.concordance(method=reference_method)
+    assert actual.concordance(method="Uno") == pytest.approx(expected_c)
+    assert actual_point.concordance(method="IPCW") == pytest.approx(expected_c)
+    risk_times = times[causes > 0]
+    for risk_type in ("Survival", "Hazard"):
+        expected_td = reference.concordance_time_dependent(
+            method=reference_method, risks=risk_type
+        )
+        assert actual.concordance_time_dependent(
+            method="IPCW", risks=risk_type
+        ) == pytest.approx(expected_td)
+        risks = (
+            -actual.predict_multi_probabilities_from_curve(risk_times)
+            if risk_type == "Survival"
+            else actual.predict_multi_hazards_from_curve(risk_times)
+        )
+        assert concordance_time_dependent(
+            risks, times, causes > 0, method="IPCW", **options
+        ) == pytest.approx(expected_td)
 
     reference_cr = CompetingRisksEvaluator(
         cifs, grid, reference_times, reference_causes, **reference_train
@@ -120,14 +144,34 @@ def test_ipcw_scores_match_reference(cohort, conditional):
             reference_cr.integrated_brier_score_per_event(cause, target_times=grid)
         )
     for controls in ("EventFree", "NotCase"):
+        for reduction in ("mean", "pooled"):
+            summary = {
+                "reduction": reduction,
+                "control_definition": controls,
+                "return_details": True,
+            }
+            score, details = actual_cr.concordance(method="IPCW", **summary)
+            expected, expected_details = reference_cr.concordance(
+                method=reference_method, **summary
+            )
+            assert score == pytest.approx(expected)
+            for key, values in expected_details.items():
+                assert details[key] == pytest.approx(values)
         assert actual_cr.auroc(target, "IPCW", controls) == pytest.approx(
-            reference_cr.auroc(target, auc_method, controls)
+            reference_cr.auroc(target, reference_method, controls)
         )
         for cause in (1, 2):
+            assert actual_cr.concordance_per_event(
+                cause, method="IPCW", control_definition=controls
+            ) == pytest.approx(
+                reference_cr.concordance_per_event(
+                    cause, method=reference_method, control_definition=controls
+                )
+            )
             assert actual_cr.auroc_per_event(
                 cause, target, "IPCW", controls
             ) == pytest.approx(
-                reference_cr.auroc_per_event(cause, target, auc_method, controls)
+                reference_cr.auroc_per_event(cause, target, reference_method, controls)
             )
 
 
@@ -137,6 +181,143 @@ class ConstantModel:
 
     def predict_survival_left(self, features, times):
         return np.broadcast_to(self.probability, times.shape)
+
+
+class RecordingModel:
+    def __init__(self) -> None:
+        """Start with an empty record of queried feature-time pairs."""
+        self.pairs: list[tuple[int, float]] = []
+
+    def predict_survival_left(
+        self, features: np.ndarray, times: np.ndarray
+    ) -> np.ndarray:
+        """Record a bounded batch and return constant probabilities."""
+        assert 0 < times.size <= 256
+        self.pairs.extend(zip(features[:, 0], times))
+        return np.full(times.size, 0.5)
+
+
+def test_conditional_competing_concordance_pair_weights() -> None:
+    """Distinguish earlier and tied competing events from later controls."""
+
+    class InverseLinearModel:
+        def predict_survival_left(
+            self, features: np.ndarray, times: np.ndarray
+        ) -> np.ndarray:
+            """Return inverse-linear probabilities for paired rows and times."""
+            assert np.all(times < 8)
+            return 1 / (1 + features[:, 0] + times)
+
+    options = {
+        "method": "IPCW",
+        "ties": "All",
+        "tau": 8,
+        "censoring_model": InverseLinearModel(),
+        "test_features": np.arange(6)[:, None],
+    }
+    risks = np.array([0.7, 0.8, 0.4, 0.9, 0.7, 0.1])
+    times = np.array([4, 2, 4, 8, 4, 4])
+    causes = np.array([1, 2, 2, 1, 0, 1])
+    assert concordance_cr_per_event(
+        risks, times, causes, control_definition="NotCase", **options
+    ) == pytest.approx((82.5 / 470, 82.5, 470))
+    assert concordance_cr_per_event(
+        risks, times, causes, control_definition="EventFree", **options
+    ) == pytest.approx((47.5 / 305, 47.5, 305))
+
+
+@pytest.mark.parametrize("variant", ["static", "dense", "streamed"])
+def test_conditional_concordance_queries_are_batched_and_shared(variant: str) -> None:
+    """Query each needed subject and time once, skipping unused final anchors."""
+    times = np.repeat([0.0, 1.0, 1.0, 2.0], 130)
+    events = np.repeat([False, True, False, True], 130)
+    model = RecordingModel()
+    options = {
+        "censoring_model": model,
+        "test_features": np.arange(times.size)[:, None],
+    }
+    if variant == "static":
+        result = concordance(
+            np.ones(times.size), times, events, method="IPCW", **options
+        )
+    elif variant == "dense":
+        risks = np.ones((times.size, np.count_nonzero(events)))
+        result = concordance_time_dependent(
+            risks, times, events, method="IPCW", **options
+        )
+    else:
+        curves = np.broadcast_to([1.0, 0.5, 0.25], (times.size, 3))
+        evaluator = SurvivalEvaluator(curves, [0.0, 1.0, 2.0], times, events, **options)
+        result = evaluator.concordance_time_dependent(method="IPCW")
+    assert sorted(model.pairs) == [(row, 1.0) for row in range(130, times.size)]
+    total = 4 * 130 * 260
+    assert result == pytest.approx((0.5, total / 2, total))
+
+
+def test_conditional_concordance_on_fully_observed_data() -> None:
+    """Honor explicit IPCW with a model and restore defaults on reset."""
+    evaluator = SurvivalEvaluator(
+        [[1, 0.4, 0.2], [1, 0.8, 0.6]],
+        [0, 1, 2],
+        [1, 2],
+        [1, 1],
+        test_features=np.ones((2, 1)),
+    )
+    for score in (evaluator.concordance, evaluator.concordance_time_dependent):
+        evaluator.censoring_model = ConstantModel(0.5)
+        assert score(method="IPCW") == pytest.approx((1, 4, 4))
+        evaluator.censoring_model = ConstantModel(0)
+        with pytest.raises(ValueError, match="finite and positive"):
+            score(method="IPCW")
+        evaluator.censoring_model = None
+        assert score(method="IPCW") == pytest.approx((1, 1, 1))
+
+
+def test_conditional_concordance_rejects_overflowing_pair_weights() -> None:
+    """Finite inverse probabilities can overflow as products or pooled counts."""
+    features = np.ones((2, 1))
+    with np.errstate(over="ignore"), pytest.raises(ValueError, match="finite sum"):
+        concordance(
+            [1, 2],
+            [1, 2],
+            [1, 0],
+            method="IPCW",
+            censoring_model=ConstantModel(1e-200),
+            test_features=features,
+        )
+    # Each cause contributes a single pair of weight 1e308.
+    with np.errstate(over="ignore"), pytest.raises(ValueError, match="finite sum"):
+        concordance_cr(
+            [[1, 0], [0, 1]],
+            [1, 1],
+            [1, 2],
+            method="IPCW",
+            reduction="pooled",
+            censoring_model=ConstantModel(1e-154),
+            test_features=features,
+        )
+
+
+def test_conditional_dense_concordance_keeps_tied_anchor_columns() -> None:
+    """Use each tied event's own risk column while sharing control weights."""
+
+    class FeatureModel:
+        def predict_survival_left(
+            self, features: np.ndarray, times: np.ndarray
+        ) -> np.ndarray:
+            """Return the probability from each queried feature row."""
+            return features[:, 0]
+
+    scores = np.array([[3.0, 0.0, 0.0], [3.0, 1.0, 0.0], [2.0, 2.0, 0.0]])
+    result = concordance_time_dependent(
+        scores,
+        np.array([1.0, 1.0, 2.0]),
+        np.ones(3),
+        method="IPCW",
+        censoring_model=FeatureModel(),
+        test_features=np.array([[0.5], [0.25], [0.125]]),
+    )
+    assert result == pytest.approx((1 / 3, 16, 48))
 
 
 def test_replace_and_reset_model():
@@ -218,15 +399,6 @@ def test_ipcw_d_queries_original_event_time():
 
 
 def test_conditional_queries_are_bounded_and_shared():
-    class RecordingModel:
-        def __init__(self):
-            self.pairs = []
-
-        def predict_survival_left(self, features, times):
-            assert 0 < times.size <= 256
-            self.pairs.extend(zip(features[:, 0], times))
-            return np.full(times.size, 0.5)
-
     model = RecordingModel()
     times = np.repeat([1.0, 5.0, 6.0, 0.0], 130)
     causes = np.repeat([1, 2, 0, 0], 130)

@@ -76,6 +76,39 @@ def _ipcw_weights(
     train_times, train_events = check_and_convert_event_data(
         train_event_times, train_event_indicators
     )
+    contributing = _contributing_anchors(event_times, event_indicators, tau, ties=ties)
+    censoring_model = KaplanMeier(train_times, train_events, reverse=True)
+    survival = censoring_model.predict(event_times[contributing], side="left")
+    weights = np.zeros(event_times.shape, dtype=float)
+    weights[contributing] = _inverse_censoring_weights(survival)
+    return weights
+
+
+def _contributing_anchors(
+    event_times: np.ndarray,
+    event_indicators: np.ndarray,
+    tau: float | None,
+    *,
+    ties: str = "none",
+) -> np.ndarray:
+    """
+    Identify anchors that contribute directed pairs or retained time ties.
+
+    Parameters
+    ----------
+    event_times, event_indicators : ndarray, shape (n_samples,)
+        Observed times and boolean event indicators.
+    tau : float or None
+        Strict anchor cutoff.
+    ties : str, optional
+        Include anchors contributing only time ties for "time" or "all".
+        Omit when selecting anchors for risk prediction.
+
+    Returns
+    -------
+    ndarray of bool, shape (n_samples,)
+        Mask for observed events that contribute at least one pair.
+    """
     contributing = event_indicators & _is_before_tau(event_times, tau)
     final_block = event_times == event_times.max()
     final_has_comparators = np.any(final_block & ~event_indicators) or (
@@ -84,11 +117,7 @@ def _ipcw_weights(
     if not final_has_comparators:
         contributing &= ~final_block
 
-    censoring_model = KaplanMeier(train_times, train_events, reverse=True)
-    survival = censoring_model.predict(event_times[contributing], side="left")
-    weights = np.zeros(event_times.shape, dtype=float)
-    weights[contributing] = _inverse_censoring_weights(survival)
-    return weights
+    return contributing
 
 
 @dataclass
@@ -213,25 +242,39 @@ def _finalize_counts(
     """
     ties = _normalize_ties(ties)
 
-    concordant_pairs = counts.concordant
-    if ties == "none":
-        total_pairs = counts.concordant + counts.discordant
-    elif ties == "time":
-        total_pairs = counts.concordant + counts.discordant + counts.time_tie_pairs
-        concordant_pairs += 0.5 * counts.time_tie_pairs
-    elif ties == "risk":
-        total_pairs = counts.concordant + counts.discordant + counts.risk_tie_pairs
-        concordant_pairs += 0.5 * counts.risk_tie_pairs
-    elif ties == "all":
-        total_pairs = (
-            counts.concordant
-            + counts.discordant
-            + counts.risk_tie_pairs
-            + counts.time_tie_pairs
-        )
-        concordant_pairs += 0.5 * (counts.risk_tie_pairs + counts.time_tie_pairs)
-    c_index = concordant_pairs / total_pairs if total_pairs != 0 else float("nan")
+    tied_pairs = 0.0
+    if ties in {"risk", "all"}:
+        tied_pairs += counts.risk_tie_pairs
+    if ties in {"time", "all"}:
+        tied_pairs += counts.time_tie_pairs
+    concordant_pairs = counts.concordant + 0.5 * tied_pairs
+    total_pairs = counts.concordant + counts.discordant + tied_pairs
+    c_index = _concordance_ratio(concordant_pairs, total_pairs)
     return c_index, concordant_pairs, total_pairs
+
+
+def _concordance_ratio(concordant: float, total: float) -> float:
+    """
+    Compute concordance from per-event or pooled weighted counts.
+
+    Parameters
+    ----------
+    concordant, total : float
+        Weighted concordant and comparable pair counts after tie handling.
+
+    Returns
+    -------
+    float
+        Concordance, or NaN when no pairs remain after tie handling.
+
+    Raises
+    ------
+    ValueError
+        If products or sums of individual weights overflow.
+    """
+    if not np.isfinite(total):
+        raise ValueError("Concordance pair weights must have a finite sum.")
+    return float(concordant / total) if total else float("nan")
 
 
 def _normalize_ties(ties: str) -> str:
@@ -339,12 +382,10 @@ def _count_directed_risk_pairs(
     tied = np.absolute(risk_diff) <= tied_tol
     concordant = (risk_diff < 0) & ~tied
 
-    concordant_weight = pair_weights[concordant].sum()
-    risk_tie_weight = pair_weights[tied].sum()
     return _ConcordanceCounts(
-        concordant=concordant_weight,
-        discordant=pair_weights.sum() - concordant_weight - risk_tie_weight,
-        risk_tie_pairs=risk_tie_weight,
+        concordant=pair_weights[concordant].sum(),
+        discordant=pair_weights[~(concordant | tied)].sum(),
+        risk_tie_pairs=pair_weights[tied].sum(),
     )
 
 
@@ -396,5 +437,4 @@ def _same_time_pair_weight(sample_weights: np.ndarray) -> float:
     """
     if sample_weights.shape[0] < 2:
         return 0.0
-    total_weight = sample_weights.sum()
-    return 0.5 * (total_weight * total_weight - np.dot(sample_weights, sample_weights))
+    return float(np.dot(np.cumsum(sample_weights[:-1]), sample_weights[1:]))
