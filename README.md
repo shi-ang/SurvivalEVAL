@@ -358,33 +358,6 @@ Predicted CIF arrays have shape `(n_samples, n_causes, n_times)`.
 | K-S CR-D-calibration | Measures the maximum distributional calibration deviation on the risk grid; optional p-values are heuristic. | `evl.cr_d_calibration(method="ks", pred_event_probs=event_probs)` | [Alberge et al.](https://proceedings.mlr.press/v300/alberge26a.html) |
 | AJ calibration | Compares mean predicted CIFs with marginal AJ estimates using time-averaged squared error by default. | `evl.aj_calibration()` or `evl.aj_calibration_per_event(event_of_interest=1)` | [Alberge et al.](https://proceedings.mlr.press/v300/alberge26a.html) |
 
-#### Testing calibration across competing events
-
-At a fixed horizon `t`, use `one_calibration_all_events` to test the hypothesis that
-all predicted causes are calibrated. The global p-value is the smallest Bonferroni-adjusted
-p-value across causes. The per-cause results identify which causes show evidence of
-miscalibration.
-
-```python
-global_p, details = evl.one_calibration_all_events(target_time=t, return_details=True)
-raw_by_cause = details["per_event_p_values"]
-adjusted_by_cause = details["bonferroni_p_values"]
-
-ks_score, ks_details = evl.cr_d_calibration(
-    method="ks", pred_event_probs=event_probs, return_details=True
-)
-ks_global_p = ks_details["global_approx_p_value"]
-ks_adjusted_by_cause = ks_details["bonferroni_approx_p_values"]
-```
-
-Each test multiplies its raw p-values by the number of predicted causes and caps
-them at one. Undefined results remain `NaN` and still count toward the multiplier.
-The global minimum skips undefined values and is `NaN` if none are defined.
-The KS p-values remain heuristic. The `reduction` argument only affects the KS score.
-
-For a single cause, `evl.one_calibration(target_time=t, event_of_interest=1, return_details=True)`
-returns the raw p-value and a details dictionary containing `bonferroni_p_value`.
-
 ## Interval-Censored Metrics
 
 `IntervalCenEvaluator` evaluates predicted survival curves against interval

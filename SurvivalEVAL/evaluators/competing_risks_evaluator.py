@@ -16,10 +16,7 @@ from SurvivalEVAL.evaluations.calibration import (
     integrated_calibration_index_cr,
     one_calibration_cr,
 )
-from SurvivalEVAL.evaluations.calibration._bonferroni import (
-    bonferroni_p_value,
-    bonferroni_summary,
-)
+from SurvivalEVAL.evaluations.calibration._bonferroni import bonferroni_p_value
 from SurvivalEVAL.evaluations.calibration.single_time.util import (
     _calibration_curve_details,
 )
@@ -1150,53 +1147,6 @@ class CompetingRisksEvaluator(_WithCensoringModel):
             details["observed_probabilities"],
             details["expected_probabilities"],
         )
-
-    def one_calibration_all_events(
-        self,
-        target_time: float | None = None,
-        num_bins: int = 10,
-        binning_strategy: str = "C",
-        return_details: bool = False,
-        adjust_variance: bool = True,
-    ) -> float | tuple[float, dict]:
-        """
-        Test whether all predicted causes are calibrated at one horizon.
-
-        Parameters
-        ----------
-        target_time, num_bins, binning_strategy, adjust_variance
-            As in ``one_calibration``. Each cause has its own risk groups.
-        return_details : bool
-            Also return ``per_event_p_values`` and ``bonferroni_p_values``
-            keyed by cause label. No plots are created.
-
-        Returns
-        -------
-        float or tuple[float, dict]
-            The global p-value is the minimum defined Bonferroni-adjusted
-            p-value, or NaN if all tests are undefined. Each raw p-value is
-            multiplied by the number of predicted causes and capped at one.
-            Undefined causes count toward the multiplier and retain NaN.
-        """
-        if target_time is None:
-            target_time = self.default_target_time
-        p_values = {
-            cause: self.one_calibration(
-                target_time=target_time,
-                event_of_interest=cause,
-                num_bins=num_bins,
-                binning_strategy=binning_strategy,
-                adjust_variance=adjust_variance,
-            )[0]
-            for cause in range(1, self.pred_cifs.shape[1] + 1)
-        }
-        global_p, adjusted = bonferroni_summary(p_values)
-        if return_details:
-            return global_p, {
-                "per_event_p_values": p_values,
-                "bonferroni_p_values": adjusted,
-            }
-        return global_p
 
     def integrated_calibration_index(
         self,

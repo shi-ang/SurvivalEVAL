@@ -2,10 +2,10 @@
 
 ## Unreleased
 
-- Add `CompetingRisksEvaluator.one_calibration_all_events()` for the global
-  Bonferroni test and optional raw and adjusted p-values by cause. Include
-  the adjusted p-value in single-cause `one_calibration()` details and the
-  heuristic global p-value in KS CR-D-calibration details.
+- Include the Bonferroni-adjusted p-value for each selected cause in competing
+  risks one-calibration. Take the minimum defined adjusted p-value across
+  causes for the global test. KS CR-D-calibration reports this minimum
+  directly as a heuristic global p-value.
 
 ## 2026-12-16: Version 0.10.0
 
