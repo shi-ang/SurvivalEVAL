@@ -94,6 +94,9 @@ def test_balanced_calibration_and_aggregation(method, reduction):
         np.testing.assert_allclose(item["calibration_curve"], item["rho"])
     if method.lower() == "ks":
         assert details["bonferroni_approx_p_values"] == {1: 1, 2: 1}
+        assert details["global_approx_p_value"] == 1
+    else:
+        assert "global_approx_p_value" not in details
 
 
 @pytest.mark.parametrize("alpha", [1, 2, 3])
@@ -134,6 +137,9 @@ def test_ks_statistic_approximation_and_bonferroni_adjustment():
         assert details["bonferroni_approx_p_values"][cause] == pytest.approx(
             min(1, 2 * p)
         )
+    assert details["global_approx_p_value"] == pytest.approx(
+        2 * kstwobign.sf(np.sqrt(8))
+    )
 
 
 def test_absent_observed_cause_is_scored_but_has_no_ks_pvalue():
@@ -146,6 +152,7 @@ def test_absent_observed_cause_is_scored_but_has_no_ks_pvalue():
     assert details["per_event_scores"][2] == 1
     assert np.isnan(details["per_event_details"][2]["approx_p_value"])
     assert np.isnan(details["bonferroni_approx_p_values"][2])
+    assert details["global_approx_p_value"] == details["bonferroni_approx_p_values"][1]
 
 
 def test_one_cause_reduces_to_existing_d_calibration_curve():

@@ -7,6 +7,7 @@ from matplotlib import pyplot as plt
 from scipy.integrate import trapezoid
 from scipy.stats import chisquare
 
+from SurvivalEVAL.evaluations.calibration._bonferroni import bonferroni_summary
 from SurvivalEVAL.evaluations.util import (
     check_and_convert_event_indicators,
     check_and_convert_probabilities,
@@ -564,8 +565,9 @@ def cr_d_calibration(
         Also return ``per_event_scores`` and ``per_event_details`` dictionaries,
         keyed by cause label. For KS, include ``bonferroni_approx_p_values``:
         per-cause approximate p-values multiplied by the number of predicted
-        causes and capped at one. This adjustment does not make the underlying
-        censor-weighted KS approximation an exact test.
+        causes and capped at one. ``global_approx_p_value`` is the minimum
+        defined adjusted p-value, or NaN if all tests are undefined.
+        Both the per-cause and global KS p-values remain heuristic.
 
     Returns
     -------
@@ -623,10 +625,11 @@ def cr_d_calibration(
         return score
     details = {"per_event_scores": scores, "per_event_details": per_event}
     if method.lower() == "ks":
-        details["bonferroni_approx_p_values"] = {
-            cause: float(np.minimum(1, cifs.shape[1] * item["approx_p_value"]))
-            for cause, item in per_event.items()
-        }
+        global_p, adjusted = bonferroni_summary(
+            {cause: item["approx_p_value"] for cause, item in per_event.items()}
+        )
+        details["bonferroni_approx_p_values"] = adjusted
+        details["global_approx_p_value"] = global_p
     return score, details
 
 

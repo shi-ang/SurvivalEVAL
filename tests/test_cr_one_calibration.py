@@ -135,6 +135,32 @@ def test_evaluator_matches_standalone_and_uses_default_time(
     np.testing.assert_allclose(actual[1:], expected[2:])
 
 
+@pytest.mark.parametrize("cause", [1, 2, 3])
+def test_bonferroni_adjustment_counts_all_predicted_causes(cause: int) -> None:
+    curves = np.tile([[[0, 0.1], [0, 0.2], [0, 0.5]]], (20, 1, 1))
+    evaluator = CompetingRisksEvaluator(
+        curves, [0, 2], np.full(20, 2), np.tile([2, 3], 10)
+    )
+    raw = evaluator.one_calibration(2, event_of_interest=cause, num_bins=1)[0]
+    p, details = evaluator.one_calibration(
+        2, event_of_interest=cause, num_bins=1, return_details=True
+    )
+    try:
+        np.testing.assert_equal(p, raw)
+        np.testing.assert_equal(details["p_value"], raw)
+        adjusted = details["bonferroni_p_value"]
+        if cause == 1:
+            assert np.isnan(adjusted)
+        elif cause == 2:
+            # Cause 1 has no observed events but still counts toward the multiplier.
+            assert 0 < adjusted == 3 * raw < 1
+        else:
+            assert adjusted == 1
+    finally:
+        plt.close(details["histogram_plot"][0])
+        plt.close(details["pp_plot"][0])
+
+
 @pytest.mark.parametrize("strategy", ["C", "H"])
 @pytest.mark.parametrize("constant", [False, True])
 def test_curve_details_plot_expected_on_x_axis(strategy: str, constant: bool) -> None:

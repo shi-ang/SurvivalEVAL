@@ -16,6 +16,7 @@ from SurvivalEVAL.evaluations.calibration import (
     integrated_calibration_index_cr,
     one_calibration_cr,
 )
+from SurvivalEVAL.evaluations.calibration._bonferroni import bonferroni_p_value
 from SurvivalEVAL.evaluations.calibration.single_time.util import (
     _calibration_curve_details,
 )
@@ -1087,7 +1088,9 @@ class CompetingRisksEvaluator(_WithCensoringModel):
             "C" (default) for approximately equal-sized risk
             groups, or "H" for equal-width probability groups; case-insensitive.
         return_details : bool
-            Return (p_value, details), with observed/expected probabilities
+            Return (p_value, details). The first value is the raw p-value.
+            Details include its Bonferroni adjustment across all predicted
+            causes as ``bonferroni_p_value``, observed/expected probabilities,
             anchored least-squares slope and intercept, maximum local deviation,
             statistic, variances, bin sizes, degrees of freedom, and histogram_plot
             and pp_plot figure/axes pairs. Figures are not shown.
@@ -1130,6 +1133,9 @@ class CompetingRisksEvaluator(_WithCensoringModel):
             return_details=True,
         )
         if return_details:
+            details["bonferroni_p_value"] = bonferroni_p_value(
+                p_value, self.pred_cifs.shape[1]
+            )
             details.update(
                 _calibration_curve_details(
                     details["observed_probabilities"], details["expected_probabilities"]
@@ -1234,7 +1240,8 @@ class CompetingRisksEvaluator(_WithCensoringModel):
             Aggregation of per-cause scores. Sum follows the paper's definition.
         return_details : bool, default=False
             Include per-cause scores and calibration curves. KS details also
-            include heuristic p-values and Bonferroni adjustments.
+            include heuristic p-values, Bonferroni adjustments, and their
+            minimum over defined causes (``global_approx_p_value``, NaN if none).
         pred_event_probs : NumericArrayLike, shape (n_samples, n_causes), optional
             Eventual cause probabilities F_k(infinity), summing to one per
             subject. Defaults to the final CIF values, which require a long
