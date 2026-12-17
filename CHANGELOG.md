@@ -4,8 +4,7 @@
 
 - Include the Bonferroni-adjusted p-value for each selected cause in competing
   risks one-calibration. Take the minimum defined adjusted p-value across
-  causes for the global test. KS CR-D-calibration reports this minimum
-  directly as a heuristic global p-value.
+  causes for the global test.
 
 ## 2026-12-16: Version 0.10.0
 
