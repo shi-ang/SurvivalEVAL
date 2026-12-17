@@ -1,6 +1,6 @@
 # CHANGELOG
 
-## Unreleased
+## 2026-12-17: Version 0.10.1
 
 - Include the Bonferroni-adjusted p-value for each selected cause in competing
   risks one-calibration. Take the minimum defined adjusted p-value across
