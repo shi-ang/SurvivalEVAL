@@ -135,6 +135,61 @@ def test_evaluator_matches_standalone_and_uses_default_time(
     np.testing.assert_allclose(actual[1:], expected[2:])
 
 
+def test_all_events_bonferroni_and_selected_cause_details() -> None:
+    curves = np.tile([[[0, 0.5], [0, 0.2]]], (20, 1, 1))
+    evaluator = CompetingRisksEvaluator(
+        curves, [0, 2], np.full(20, 2), np.tile([1, 2], 10)
+    )
+    figures = plt.get_fignums()
+    global_p, details = evaluator.one_calibration_all_events(
+        num_bins=1, return_details=True
+    )
+    assert plt.get_fignums() == figures
+    raw = evaluator.one_calibration(2, event_of_interest=2, num_bins=1)[0]
+    assert 0 < raw < 0.5
+    assert details["per_event_p_values"] == {1: 1.0, 2: raw}
+    assert details["bonferroni_p_values"] == {1: 1.0, 2: 2 * raw}
+    assert global_p == 2 * raw == evaluator.one_calibration_all_events(2, num_bins=1)
+
+    p, selected = evaluator.one_calibration(
+        2, event_of_interest=2, num_bins=1, return_details=True
+    )
+    try:
+        assert p == selected["p_value"] == raw
+        assert selected["bonferroni_p_value"] == 2 * raw
+    finally:
+        plt.close(selected["histogram_plot"][0])
+        plt.close(selected["pp_plot"][0])
+
+
+def test_all_events_counts_undefined_causes_in_correction() -> None:
+    curves = np.tile([[[0, 0.1], [0, 0.2], [0, 0.5]]], (20, 1, 1))
+    evaluator = CompetingRisksEvaluator(
+        curves, [0, 2], np.full(20, 2), np.tile([2, 3], 10)
+    )
+    global_p, details = evaluator.one_calibration_all_events(
+        2, num_bins=1, return_details=True
+    )
+    assert np.isnan(details["per_event_p_values"][1])
+    assert np.isnan(details["bonferroni_p_values"][1])
+    assert global_p == 3 * details["per_event_p_values"][2] < 1
+    assert np.isnan(evaluator.one_calibration_all_events(0, num_bins=1))
+
+
+def test_all_events_single_cause_with_binomial_variance() -> None:
+    curves = np.array([[[0, p]] for p in [0.2, 0.3, 0.7, 0.8]])
+    evaluator = CompetingRisksEvaluator(curves, [0, 2], [1, 2, 1, 2], [1, 1, 1, 1])
+    options = {
+        "target_time": 1.5,
+        "num_bins": 3,
+        "binning_strategy": "H",
+        "adjust_variance": False,
+    }
+    raw = evaluator.one_calibration(**options)[0]
+    assert np.isfinite(raw)
+    assert evaluator.one_calibration_all_events(**options) == raw
+
+
 @pytest.mark.parametrize("strategy", ["C", "H"])
 @pytest.mark.parametrize("constant", [False, True])
 def test_curve_details_plot_expected_on_x_axis(strategy: str, constant: bool) -> None:
