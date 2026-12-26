@@ -1,5 +1,11 @@
 # CHANGELOG
 
+## Unreleased
+
+- Fix `survival_to_quantile` when the first survival probability is below 1.
+  Prepending the origin now preserves all time points for both linear and
+  PCHIP interpolation.
+
 ## 2026-12-17: Version 0.10.1
 
 - Include the Bonferroni-adjusted p-value for each selected cause in competing
