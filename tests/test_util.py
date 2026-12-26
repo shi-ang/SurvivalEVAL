@@ -840,6 +840,37 @@ def test_survival_to_quantile_handles_all_one_survival_curve_with_pchip():
     np.testing.assert_allclose(result, [[0.0, np.inf, np.inf]])
 
 
+@pytest.mark.parametrize("interpolate", ["Linear", "Pchip"])
+def test_survival_to_quantile_accepts_grid_starting_after_zero(interpolate):
+    result = survival_to_quantile(
+        surv_prob=[[0.9, 0.5, 0.2]],
+        time_coordinates=[[1.0, 2.0, 3.0]],
+        quantile_levels=[0.0, 0.1, 0.5, 0.9],
+        interpolate=interpolate,
+    )
+
+    # (0, 0) is prepended, the grid points are kept, and the tail is linear.
+    np.testing.assert_allclose(result, [[0.0, 1.0, 2.0, 0.9 / (0.8 / 3.0)]])
+
+
+def test_survival_to_quantile_matches_zero_padded_grid():
+    quantile_levels = [0.05, 0.3, 0.6, 0.9]
+    result = survival_to_quantile(
+        surv_prob=[[0.9, 0.5, 0.2]],
+        time_coordinates=[[1.0, 2.0, 3.0]],
+        quantile_levels=quantile_levels,
+        interpolate="Linear",
+    )
+    padded = survival_to_quantile(
+        surv_prob=[[1.0, 0.9, 0.5, 0.2]],
+        time_coordinates=[[0.0, 1.0, 2.0, 3.0]],
+        quantile_levels=quantile_levels,
+        interpolate="Linear",
+    )
+
+    np.testing.assert_allclose(result, padded)
+
+
 def test_auprc_rejects_decreasing_cdf():
     with pytest.raises(AssertionError, match="non-decreasing"):
         auprc_uncensored_grid(

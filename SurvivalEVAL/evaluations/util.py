@@ -1156,7 +1156,7 @@ def survival_to_quantile(
         # If the first CDF value is >0, prepend (0, 0) to allow interpolation near q≈0
         if cdf_i_unique[0] > 0.0:
             cdf_i_unique = np.concatenate(([0.0], cdf_i_unique))
-            t_i_unique = np.concatenate(([0.0], t_i_unique[:1]))
+            t_i_unique = np.concatenate(([0.0], t_i_unique))
 
         # Create CDF^{-1}(q) interpolator (monotone methods preferred)
         if Interpolator is interp1d:
