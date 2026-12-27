@@ -1278,8 +1278,8 @@ class CompetingRisksEvaluator(_WithCensoringModel):
                 total = final_cifs.sum(axis=1, dtype=float, keepdims=True)
                 if np.any(total == 0):
                     raise ValueError(
-                        "Proportional estimation requires positive total final incidence "
-                        "for every subject. Supply an array of eventual probabilities."
+                        "pred_event_probs='proportional' requires positive total final incidence "
+                        "for every subject."
                     )
                 # Avoid shrinking CIFs when roundoff puts the total just above one.
                 pred_event_probs = final_cifs / np.minimum(total, 1.0)
