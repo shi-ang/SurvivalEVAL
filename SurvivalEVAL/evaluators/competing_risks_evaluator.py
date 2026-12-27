@@ -1217,8 +1217,9 @@ class CompetingRisksEvaluator(_WithCensoringModel):
         reduction: str = "sum",
         return_details: bool = False,
         *,
-        pred_event_probs: NumericArrayLike
-        | Literal["terminal", "proportional"] = "terminal",
+        pred_event_probs: (
+            NumericArrayLike | Literal["terminal", "proportional"]
+        ) = "terminal",
     ) -> float | tuple[float, dict]:
         """
         Calculate CR-D-calibration from interpolated CIF predictions.

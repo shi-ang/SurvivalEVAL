@@ -149,7 +149,7 @@ def test_proportional_tail_matches_explicit_probabilities(
     original = short.copy()
     short.flags.writeable = False
     evaluator = CompetingRisksEvaluator(short, times, observed, events)
-    options = dict(method=method, return_details=True)
+    options = {"method": method, "return_details": True}
     expected = evaluator.cr_d_calibration(pred_event_probs=cifs[..., -1], **options)
     actual = evaluator.cr_d_calibration(pred_event_probs="proportional", **options)
     np.testing.assert_equal(actual, expected)
@@ -168,9 +168,11 @@ def test_proportional_tail_requires_positive_total_incidence(
     terminal = cifs[..., -1].copy()
     cifs[1] = 0
     evaluator = CompetingRisksEvaluator(cifs, times, observed, events)
-    with np.errstate(invalid="raise", divide="raise"):
-        with pytest.raises(ValueError, match="positive total final incidence"):
-            evaluator.cr_d_calibration(pred_event_probs="proportional")
+    with (
+        np.errstate(invalid="raise", divide="raise"),
+        pytest.raises(ValueError, match="positive total final incidence"),
+    ):
+        evaluator.cr_d_calibration(pred_event_probs="proportional")
     assert np.isfinite(evaluator.cr_d_calibration(pred_event_probs=terminal))
 
 
