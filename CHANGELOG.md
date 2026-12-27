@@ -1,6 +1,6 @@
 # CHANGELOG
 
-## Unreleased
+## 2026-12-26: Version 0.10.2
 
 - Add `pred_event_probs="proportional"` to `CompetingRisksEvaluator.cr_d_calibration()`
   to estimate eventual cause probabilities from finite-horizon CIFs. The default
