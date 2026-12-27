@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Add `pred_event_probs="proportional"` to `CompetingRisksEvaluator.cr_d_calibration()`
+  to estimate eventual cause probabilities from finite-horizon CIFs. The default
+  `"terminal"` uses final CIFs directly. Callers passing `None` must omit the
+  argument or pass `"terminal"`. Explicit probability arrays remain supported.
 - Fix `survival_to_quantile` when the first survival probability is below 1.
   Prepending the origin now preserves all time points for both linear and
   PCHIP interpolation.
