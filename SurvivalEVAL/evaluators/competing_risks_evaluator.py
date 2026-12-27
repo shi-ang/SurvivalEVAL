@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -1217,7 +1217,9 @@ class CompetingRisksEvaluator(_WithCensoringModel):
         reduction: str = "sum",
         return_details: bool = False,
         *,
-        pred_event_probs: NumericArrayLike | None = None,
+        pred_event_probs: (
+            NumericArrayLike | Literal["terminal", "proportional"]
+        ) = "terminal",
     ) -> float | tuple[float, dict]:
         """
         Calculate CR-D-calibration from interpolated CIF predictions.
@@ -1242,11 +1244,16 @@ class CompetingRisksEvaluator(_WithCensoringModel):
             Include per-cause scores and calibration curves. KS details also
             include heuristic p-values, Bonferroni adjustments, and their
             minimum over defined causes (``global_approx_p_value``, NaN if none).
-        pred_event_probs : NumericArrayLike, shape (n_samples, n_causes), optional
-            Eventual cause probabilities F_k(infinity), summing to one per
-            subject. Defaults to the final CIF values, which require a long
-            enough prediction horizon that remaining survival is negligible.
-            Supply these probabilities explicitly for a shorter horizon.
+        pred_event_probs : {"terminal", "proportional"} or NumericArrayLike, default="terminal"
+            Eventual cause probabilities F_k(infinity). When available, supply
+            model probabilities of shape (n_samples, n_causes). Each row must
+            sum to one within 1e-6.
+
+            "terminal" uses the final CIFs directly, with the same requirement.
+            "proportional" divides each subject's final CIFs by their sum and
+            raises ValueError if any sum is zero. This approximation assumes
+            everyone eventually experiences a modeled event and the cause
+            proportions beyond the horizon match those up to it.
 
         Returns
         -------
@@ -1263,17 +1270,33 @@ class CompetingRisksEvaluator(_WithCensoringModel):
            and Statistics, Proceedings of Machine Learning Research, 300, 1837-1845.
            https://proceedings.mlr.press/v300/alberge26a.html
         """
-        cifs = np.empty(self.pred_cifs.shape[:2], dtype=float)
+        final_cifs = self.pred_cifs[..., -1]
+        if isinstance(pred_event_probs, str):
+            if pred_event_probs == "terminal":
+                pred_event_probs = final_cifs
+            elif pred_event_probs == "proportional":
+                total = final_cifs.sum(axis=1, dtype=float, keepdims=True)
+                if np.any(total == 0):
+                    raise ValueError(
+                        "pred_event_probs='proportional' requires positive total final incidence "
+                        "for every subject."
+                    )
+                # Avoid shrinking CIFs when roundoff puts the total just above one.
+                pred_event_probs = final_cifs / np.minimum(total, 1.0)
+            else:
+                raise ValueError(
+                    "pred_event_probs must be 'terminal', 'proportional', or an array."
+                )
+
+        cifs = np.empty(final_cifs.shape, dtype=float)
         for i, time in enumerate(self.event_times):
             for k, curve in enumerate(self.pred_cifs[i]):
                 cifs[i, k] = interpolated_curve(
                     self.time_coordinates, curve, self.interpolation
                 )(time)
         # Bound interpolation roundoff by the valid CIF endpoints.
-        cifs = np.clip(cifs, 0, self.pred_cifs[:, :, -1])
+        cifs = np.clip(cifs, 0, final_cifs)
         survs = np.clip(1 - cifs.sum(axis=1), 0, 1)
-        if pred_event_probs is None:
-            pred_event_probs = self.pred_cifs[:, :, -1]
         return cr_d_calibration(
             pred_cifs=cifs,
             event_indicators=self.event_indicators,

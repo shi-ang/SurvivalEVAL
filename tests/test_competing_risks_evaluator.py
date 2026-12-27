@@ -89,6 +89,9 @@ def test_curve_calibration_matches_observed_time_metric(
     )
     actual = evaluator.cr_d_calibration(**options)
     np.testing.assert_equal(actual, expected)
+    np.testing.assert_equal(
+        evaluator.cr_d_calibration(pred_event_probs="terminal", **options), expected
+    )
     assert evaluator.pred_cifs is cifs
     np.testing.assert_array_equal(evaluator.event_indicators, [1, 0, 2])
 
@@ -117,13 +120,13 @@ def test_positive_start_grid_is_padded_without_mutating_inputs(
     np.testing.assert_array_equal(positive_times, [2, 4])
 
 
-def test_finite_horizon_requires_explicit_eventual_probabilities(predictions):
+def test_finite_horizon_with_explicit_eventual_probabilities(
+    predictions: tuple[np.ndarray, ...],
+) -> None:
     cifs, times, _, events = predictions
-    terminal = cifs[:, :, -1]
+    terminal = np.full((3, 2), 0.5)
     observed = np.array([1, 2, 3])
     evaluator = CompetingRisksEvaluator(cifs * 0.5, times, observed, events)
-    with pytest.raises(ValueError, match="Terminal event probabilities.*sum to one"):
-        evaluator.cr_d_calibration()
 
     at_observed = np.array([[0.0625, 0.03125], [0.0625, 0.125], [0.1875, 0.15625]])
     expected = cr_d_calibration(
@@ -134,6 +137,85 @@ def test_finite_horizon_requires_explicit_eventual_probabilities(predictions):
     )
     with pytest.raises(ValueError, match="same shape"):
         evaluator.cr_d_calibration(pred_event_probs=terminal[:, 0])
+
+
+@pytest.mark.parametrize("method", ["integral", "ks"])
+def test_proportional_tail_matches_explicit_probabilities(
+    predictions: tuple[np.ndarray, ...],
+    method: str,
+) -> None:
+    cifs, times, observed, events = predictions
+    short = cifs * np.array([0.5, 0.75, 1.0])[:, None, None]
+    original = short.copy()
+    short.flags.writeable = False
+    evaluator = CompetingRisksEvaluator(short, times, observed, events)
+    options = {"method": method, "return_details": True}
+    expected = evaluator.cr_d_calibration(pred_event_probs=cifs[..., -1], **options)
+    actual = evaluator.cr_d_calibration(pred_event_probs="proportional", **options)
+    np.testing.assert_equal(actual, expected)
+    np.testing.assert_array_equal(evaluator.pred_cifs, original)
+    for kwargs in ({}, {"pred_event_probs": "terminal"}):
+        with pytest.raises(
+            ValueError, match="Terminal event probabilities.*sum to one"
+        ):
+            evaluator.cr_d_calibration(**kwargs)
+
+
+def test_proportional_tail_requires_positive_total_incidence(
+    predictions: tuple[np.ndarray, ...],
+) -> None:
+    cifs, times, observed, events = predictions
+    terminal = cifs[..., -1].copy()
+    cifs[1] = 0
+    evaluator = CompetingRisksEvaluator(cifs, times, observed, events)
+    with (
+        np.errstate(invalid="raise", divide="raise"),
+        pytest.raises(ValueError, match="positive total final incidence"),
+    ):
+        evaluator.cr_d_calibration(pred_event_probs="proportional")
+    assert np.isfinite(evaluator.cr_d_calibration(pred_event_probs=terminal))
+
+
+def test_proportional_tail_preserves_zero_cause_probability(
+    predictions: tuple[np.ndarray, ...],
+) -> None:
+    cifs, times, observed, events = predictions
+    cifs[0, 1] = 0
+    terminal = cifs[..., -1].copy()
+    terminal[0] = [1, 0]
+    evaluator = CompetingRisksEvaluator(cifs, times, observed, events)
+    np.testing.assert_equal(
+        evaluator.cr_d_calibration(
+            pred_event_probs="proportional", return_details=True
+        ),
+        evaluator.cr_d_calibration(pred_event_probs=terminal, return_details=True),
+    )
+    events[0] = 2
+    with pytest.raises(ValueError, match="positive terminal probability"):
+        CompetingRisksEvaluator(cifs, times, observed, events).cr_d_calibration(
+            pred_event_probs="proportional"
+        )
+
+
+def test_proportional_tail_preserves_float32_endpoints(
+    predictions: tuple[np.ndarray, ...],
+) -> None:
+    cifs, times, observed, events = predictions
+    cifs = cifs.astype(np.float32)
+    cifs[-1, 0, -1] += np.finfo(np.float32).eps
+    evaluator = CompetingRisksEvaluator(cifs, times, observed, events)
+    actual = evaluator.cr_d_calibration(pred_event_probs="proportional")
+    assert actual == pytest.approx(evaluator.cr_d_calibration())
+
+
+def test_invalid_event_probability_source(
+    predictions: tuple[np.ndarray, ...],
+) -> None:
+    evaluator = CompetingRisksEvaluator(*predictions)
+    with pytest.raises(ValueError, match="pred_event_probs.*terminal.*proportional"):
+        evaluator.cr_d_calibration(pred_event_probs="unknown")
+    with pytest.raises(TypeError, match="pred_event_probs"):
+        evaluator.cr_d_calibration(pred_event_probs=None)
 
 
 @pytest.mark.parametrize(
@@ -211,12 +293,16 @@ def test_invalid_curve_inputs(predictions, change, match):
         CompetingRisksEvaluator(cifs, times, observed, events, interpolation)
 
 
-def test_censoring_at_zero_survival_is_rejected(predictions):
+@pytest.mark.parametrize("pred_event_probs", ["terminal", "proportional"])
+def test_censoring_at_zero_survival_is_rejected(
+    predictions: tuple[np.ndarray, ...],
+    pred_event_probs: str,
+) -> None:
     cifs, times, observed, events = predictions
     events[-1] = 0
     evaluator = CompetingRisksEvaluator(cifs, times, observed, events)
     with pytest.raises(ValueError, match="positive predicted survival"):
-        evaluator.cr_d_calibration()
+        evaluator.cr_d_calibration(pred_event_probs=pred_event_probs)
 
 
 @pytest.mark.parametrize(
