@@ -330,6 +330,9 @@ for a complete walkthrough with per-cause results, aggregation, and calibration 
 In the tables, `t` is a fixed evaluation horizon, `times` is an explicit evaluation grid,
 and `event_of_interest=1` selects cause 1. Cause labels are `1, ..., K`; `0` denotes censoring.
 Predicted CIF arrays have shape `(n_samples, n_causes, n_times)`.
+Each CIF must be nondecreasing and stay in `[0, 1]`. `cr_d_calibration()` and
+`plot_survival_curves()` require each subject's CIFs to sum to at most one
+across causes, within a tolerance of `1e-6`.
 
 ### Discrimination
 

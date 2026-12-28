@@ -87,8 +87,6 @@ def _aj_calibration_scores(
         )
     if np.any(np.diff(cifs, axis=2) < 0):
         raise ValueError("CIF curves must be nondecreasing.")
-    if np.any(cifs.sum(axis=1, dtype=float) > 1 + 1e-6):
-        raise ValueError("CIFs across causes must sum to at most one.")
     if not np.isscalar(alpha) or not np.isfinite(alpha) or alpha < 1:
         raise ValueError("alpha must be finite and at least 1.")
     if (
@@ -248,7 +246,7 @@ def aj_calibration(
     ----------
     pred_cifs : array-like, shape (n_samples, n_causes, n_time_points)
         Nondecreasing CIF curves in [0, 1]. Index k - 1 on the cause axis
-        represents cause k. CIFs must sum to at most one at each time point.
+        represents cause k.
     time_coordinates : array-like, shape (n_time_points,)
         Shared prediction grid; see ``aj_calibration_per_event``.
     event_times : array-like, shape (n_samples,)
