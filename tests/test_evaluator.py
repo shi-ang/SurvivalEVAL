@@ -7,6 +7,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from SurvivalEVAL.evaluations.calibration import km_calibration
 from SurvivalEVAL.evaluations.calibration.distributional import ksd_calibration
 from SurvivalEVAL.evaluations.calibration.single_time import one_calibration
 from SurvivalEVAL.evaluations.util import predict_prob_from_curve
@@ -724,6 +725,39 @@ def test_calibration_metrics_support_shared_curve_with_per_sample_grids():
     assert 0.0 <= shared_auprc <= 1.0
     assert np.isclose(shared_km_cal, expanded_curve_evaluator.km_calibration())
     assert np.isclose(shared_auprc, expanded_curve_evaluator.auprc(n_quad=64))
+
+
+@pytest.mark.parametrize("interpolation", ["Linear", "Pchip"])
+def test_km_calibration_uses_linear_tail_beyond_the_time_grid(interpolation):
+    grid = np.array([0.0, 1.0, 2.0])
+    event_times = np.array([1.0, 2.0, 3.0, 4.0])
+    event_indicators = np.ones(4)
+
+    # The line through (0, 1) and (2, 0.5) gives S(3) = 0.25 and S(4) = 0.
+    # KM is 0.75, 0.5, 0.25, 0, so only t = 1 differs, by 0.05.
+    score = km_calibration(
+        np.array([1.0, 0.8, 0.5]),
+        grid,
+        event_times,
+        event_indicators,
+        interpolation_method=interpolation,
+    )
+    assert score == pytest.approx(0.05**2 / 4)
+
+    # Each subject has its own tail: 0.25 and 0 at t = 3, then 0 at t = 4.
+    # The average curve is 0.6, 0.3, 0.125, 0 at the event times.
+    survival = np.array([[1.0, 0.8, 0.5], [1.0, 0.4, 0.1]] * 2)
+    for time_coordinates in (grid, np.tile(grid, (4, 1))):
+        evaluator = SurvivalEvaluator(
+            survival,
+            time_coordinates,
+            event_times,
+            event_indicators,
+            interpolation=interpolation,
+        )
+        assert evaluator.km_calibration() == pytest.approx(
+            (0.15**2 + 0.2**2 + 0.125**2) / 4
+        )
 
 
 def test_log_rank_and_auprc(evaluator_data):
