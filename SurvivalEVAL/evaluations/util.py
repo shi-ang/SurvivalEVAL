@@ -1047,7 +1047,8 @@ def predict_median_st_ind(
                 spline = interpolated_curve(
                     times_coordinate, survival_curve, interpolation
                 )
-                time_range = np.linspace(t1, t2, num=discretize_num)
+                # Float32 endpoints can produce repeated times on the inverse grid.
+                time_range = np.linspace(float(t1), float(t2), num=discretize_num)
                 prob_range = spline(time_range)
                 inverse_spline = PchipInterpolator(prob_range[::-1], time_range[::-1])
                 median_st = np.array(inverse_spline(0.5)).item()

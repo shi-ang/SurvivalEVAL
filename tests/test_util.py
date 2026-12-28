@@ -16,6 +16,7 @@ from SurvivalEVAL.evaluations.util import (
     check_and_convert_probabilities,
     check_monotonicity,
     make_monotonic,
+    predict_median_st,
     predict_prob_from_curve,
     predict_rmst,
     survival_to_quantile,
@@ -235,6 +236,16 @@ def test_predict_rmst_accumulates_float32_inputs_in_float64(interpolation):
 
     assert result.dtype == np.float64
     np.testing.assert_allclose(result, expected)
+
+
+def test_predict_median_st_pchip_with_close_float32_times() -> None:
+    """The inverse PCHIP grid needs distinct points even on a narrow interval."""
+    times = np.array([0, 65536, 65537, 65538], dtype=np.float32)
+    curve = np.array([1, 1, 0, 0], dtype=np.float32)
+
+    # Flat neighboring segments make the crossing symmetric about the midpoint.
+    median = predict_median_st(curve, times, interpolation="Pchip")
+    assert median == pytest.approx(65536.5, abs=1e-8)
 
 
 @pytest.mark.parametrize(
