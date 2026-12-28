@@ -1176,17 +1176,11 @@ class SurvivalEvaluator(_WithCensoringModel, _BaseSurvivalEvaluator):
            Proceedings of Machine Learning Research, 202, 39165-39182.
            https://proceedings.mlr.press/v202/yanagisawa23a.html
         """
-        if self.ndim_time == 1:
-            average_survival_curve = np.mean(self._pred_survs, axis=0, dtype=float)
-            calibration_times = self._time_coordinates
-        else:
-            calibration_times = np.unique(self.event_times[self.event_indicators == 1])
-            sample_survival_curves = self.predict_multi_probabilities_from_curve(
-                calibration_times
-            )
-            average_survival_curve = np.mean(
-                sample_survival_curves, axis=0, dtype=float
-            )
+        # Keep the predicted survival at time zero, which can be below 1.
+        calibration_times = np.unique(
+            np.append(self.event_times[self.event_indicators == 1], 0)
+        )
+        average_survival_curve = self._mean_probabilities_from_curve(calibration_times)
 
         return km_calibration(
             average_survival_curve=average_survival_curve,

@@ -6,7 +6,7 @@ import numpy as np
 from matplotlib import pyplot as plt
 from scipy.integrate import trapezoid
 
-from SurvivalEVAL.evaluations.util import interpolated_curve
+from SurvivalEVAL.evaluations.util import _predict_multi_probs_from_curve
 from SurvivalEVAL.nonparametric_estimator.single_event import KaplanMeier
 
 
@@ -45,7 +45,8 @@ def km_calibration(
         censored observation.
     interpolation_method : str, default "Linear"
         Interpolation method for evaluating the average survival curve.
-        Options are "Linear" and "Pchip".
+        Options are "Linear" and "Pchip". Event times beyond the last time
+        coordinate use the linear function through (0, 1) and the last point.
     draw_figure : bool
         Whether to visualize the comparison of the KM curve and average curve.
 
@@ -79,10 +80,12 @@ def km_calibration(
         average_survival_curve = np.concatenate([[1], average_survival_curve])
 
     # interpolate the average curve, so that it will have the same time coordinates as km_curve
-    spline = interpolated_curve(
-        time_coordinates, average_survival_curve, interpolation_method
+    average_survival_curve = _predict_multi_probs_from_curve(
+        average_survival_curve,
+        time_coordinates,
+        unique_event_times,
+        interpolation_method,
     )
-    average_survival_curve = spline(unique_event_times)
     average_survival_curve = np.clip(average_survival_curve, 0, 1)
 
     # integrated over the joint time coordinates
