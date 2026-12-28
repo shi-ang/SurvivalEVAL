@@ -385,6 +385,40 @@ class _BaseSurvivalEvaluator:
 
         return prob_mat
 
+    def _mean_probabilities_from_curve(self, target_times: np.ndarray) -> np.ndarray:
+        """
+        Average the predicted survival probabilities over the samples.
+
+        The curves are evaluated in small batches, so that the full
+        ``(n_samples, n_target_times)`` matrix is never stored.
+
+        Parameters
+        ----------
+        target_times : ndarray, shape = (n_target_times,)
+            Time points at which the survival probabilities are averaged.
+
+        Returns
+        -------
+        mean_probabilities : ndarray, shape = (n_target_times,)
+            Mean predicted survival probabilities at the target time points.
+        """
+        curves, time_grids = self._pred_survs, self.time_coordinates
+        if self.ndim_time == 1:
+            batches = (
+                (curves[start : start + 256], time_grids)
+                for start in range(0, len(curves), 256)
+            )
+        else:
+            curves, time_grids = np.broadcast_arrays(curves, time_grids)
+            batches = ((curve[None], times) for curve, times in zip(curves, time_grids))
+
+        total = np.zeros(target_times.size)
+        for batch, times in batches:
+            total += _predict_multi_probs_from_curve(
+                batch, times, target_times, self.interpolation
+            ).sum(axis=0)
+        return total / len(curves)
+
     def predict_multi_hazards_from_curve(self, target_times: np.ndarray) -> np.ndarray:
         """
         Predict piecewise constant hazard rates at multiple target times.
