@@ -757,9 +757,9 @@ def test_km_calibration_uses_linear_tail_beyond_the_time_grid(interpolation):
             event_indicators,
             interpolation=interpolation,
         )
-        assert evaluator.km_calibration() == pytest.approx(
-            (0.15**2 + 0.2**2 + 0.125**2) / 4
-        )
+        expected = (0.15**2 + 0.2**2 + 0.125**2) / 4
+        assert evaluator.km_calibration() == pytest.approx(expected)
+        assert evaluator.km_calibration(batch_size=3) == pytest.approx(expected)
 
 
 @pytest.mark.parametrize("interpolation", ["Linear", "Pchip"])
@@ -780,8 +780,22 @@ def test_km_calibration_keeps_predicted_survival_at_time_zero(interpolation):
         assert evaluator.km_calibration() == pytest.approx(expected)
 
 
-def test_km_calibration_does_not_store_all_curves_at_all_event_times():
-    n_samples = 2000
+@pytest.mark.parametrize("batch_size", [0, -1, 1.5, True, np.bool_(True)])
+def test_km_calibration_rejects_invalid_batch_size(
+    evaluator_data: dict,
+    batch_size: object,
+) -> None:
+    """Require a positive integer number of curves per batch."""
+    with pytest.raises(ValueError, match="batch_size must be a positive integer"):
+        evaluator_data["evaluator"].km_calibration(batch_size=batch_size)
+
+
+@pytest.mark.parametrize(("n_samples", "batch_size"), [(2000, 256), (256, 16)])
+def test_km_calibration_does_not_store_all_curves_at_all_event_times(
+    n_samples: int,
+    batch_size: int,
+) -> None:
+    """Match the full-matrix score while keeping peak memory below its size."""
     grid = np.linspace(0, 50, 20)
     rates = np.linspace(0.02, 0.06, n_samples)
     evaluator = SurvivalEvaluator(
@@ -793,15 +807,20 @@ def test_km_calibration_does_not_store_all_curves_at_all_event_times():
     probabilities = evaluator.predict_multi_probabilities_from_curve(
         evaluator.event_times
     )
-    np.testing.assert_allclose(
-        evaluator._mean_probabilities_from_curve(evaluator.event_times),
+    expected = km_calibration(
         probabilities.mean(axis=0),
+        evaluator.event_times,
+        evaluator.event_times,
+        evaluator.event_indicators,
     )
 
     tracemalloc.start()
-    evaluator.km_calibration()
-    peak = tracemalloc.get_traced_memory()[1]
-    tracemalloc.stop()
+    try:
+        score = evaluator.km_calibration(batch_size=batch_size)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert score == pytest.approx(expected)
     assert peak < probabilities.nbytes
 
 

@@ -1148,6 +1148,8 @@ class SurvivalEvaluator(_WithCensoringModel, _BaseSurvivalEvaluator):
     def km_calibration(
         self,
         draw_figure: bool = False,
+        *,
+        batch_size: int = 256,
     ) -> float | tuple[float, tuple[plt.Figure, plt.Axes]]:
         """
         Calculate the KM calibration score from the predicted survival curve.
@@ -1160,6 +1162,10 @@ class SurvivalEvaluator(_WithCensoringModel, _BaseSurvivalEvaluator):
         ----------
         draw_figure : bool, default=False
             Whether to draw the figure of the KM calibration curve.
+        batch_size : int, default=256
+            Maximum number of subjects evaluated together on a shared time grid.
+            Smaller batches reduce peak memory use. With per-subject time grids,
+            curves are always evaluated one at a time.
 
         Returns
         -------
@@ -1176,11 +1182,20 @@ class SurvivalEvaluator(_WithCensoringModel, _BaseSurvivalEvaluator):
            Proceedings of Machine Learning Research, 202, 39165-39182.
            https://proceedings.mlr.press/v202/yanagisawa23a.html
         """
+        if (
+            isinstance(batch_size, (bool, np.bool_))
+            or not isinstance(batch_size, (int, np.integer))
+            or batch_size < 1
+        ):
+            raise ValueError("batch_size must be a positive integer.")
+
         # Keep the predicted survival at time zero, which can be below 1.
         calibration_times = np.unique(
             np.append(self.event_times[self.event_indicators == 1], 0)
         )
-        average_survival_curve = self._mean_probabilities_from_curve(calibration_times)
+        average_survival_curve = self._mean_probabilities_from_curve(
+            calibration_times, int(batch_size)
+        )
 
         return km_calibration(
             average_survival_curve=average_survival_curve,
