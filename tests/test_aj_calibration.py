@@ -216,6 +216,21 @@ def test_time_units_and_individual_variation_do_not_change_score(calibration_dat
     assert aj_calibration(cifs, times, durations, events) == pytest.approx(expected)
 
 
+def test_aj_calibration_accepts_excess_mass(calibration_data: tuple) -> None:
+    """Aggregate the original cause-specific errors even when CIFs sum above one."""
+    cifs, times, durations, events = calibration_data
+    cifs[:, :, -1] = 0.6
+    expected = [
+        aj_calibration_per_event(cifs[:, k - 1], times, durations, events, k)
+        for k in (1, 2)
+    ]
+    score, details = aj_calibration(*calibration_data, return_details=True)
+    np.testing.assert_allclose(details["mean_pred_cifs"], cifs.mean(axis=0))
+    assert score == pytest.approx(np.mean(expected))
+    evaluator = CompetingRisksEvaluator(*calibration_data)
+    assert evaluator.aj_calibration() == pytest.approx(score)
+
+
 def test_list_inputs(calibration_data):
     assert aj_calibration(
         *(item.tolist() for item in calibration_data)
@@ -251,7 +266,6 @@ def test_invalid_selected_cause(calibration_data, cause):
         (0, np.full((5, 2, 4), -0.1), "probabilities"),
         (0, np.full((5, 2, 4), 1.1), "probabilities"),
         (0, np.tile([[0, 0.1, 0.05, 0.2]] * 2, (5, 1, 1)), "nondecreasing"),
-        (0, np.full((5, 2, 4), 0.6), "sum to at most one"),
         (1, [[0, 1, 2, 3]], "1D"),
         (1, [0], "at least two"),
         (1, [0, 2, 1, 3], "strictly increasing"),

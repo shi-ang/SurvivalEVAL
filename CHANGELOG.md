@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Allow independently predicted CIFs to sum above one for cause-specific
+  metrics, AJ calibration, and CIF plots. CR-D-calibration and overall
+  survival plots still require each subject's CIFs to sum to at most one.
 - Fix PCHIP median survival prediction in `predict_median_st` for closely spaced
   `float32` times.
 - Fix `SurvivalEvaluator.km_calibration()` so shared and equivalent per-subject

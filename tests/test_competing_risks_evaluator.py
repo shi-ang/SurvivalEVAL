@@ -1,3 +1,4 @@
+import matplotlib.pyplot as plt
 import numpy as np
 import pytest
 from scipy.integrate import quad
@@ -218,6 +219,49 @@ def test_invalid_event_probability_source(
         evaluator.cr_d_calibration(pred_event_probs=None)
 
 
+def test_cause_specific_evaluation_accepts_excess_mass(
+    predictions: tuple[np.ndarray, ...],
+) -> None:
+    """Evaluate independently fitted CIFs without rescaling them."""
+    cifs, times, observed, events = predictions
+    cifs[0, :, -1] = 0.75
+    evaluator = CompetingRisksEvaluator(cifs, times, observed, events)
+
+    np.testing.assert_array_equal(evaluator.predict_cifs(times), cifs)
+    assert np.isfinite(evaluator.concordance())
+    assert np.isfinite(evaluator.auc(target_time=4))
+    assert np.isfinite(evaluator.brier_score(target_time=4, IPCW_weighted=False))
+    assert np.isfinite(
+        evaluator.integrated_brier_score(target_times=times, IPCW_weighted=False)
+    )
+    fig, ax = evaluator.plot_cif_curves(0)
+    try:
+        np.testing.assert_array_equal([line.get_ydata() for line in ax.lines], cifs[0])
+    finally:
+        plt.close(fig)
+
+
+def test_joint_cif_checks_follow_prediction_updates(
+    predictions: tuple[np.ndarray, ...],
+) -> None:
+    """Reject excess final incidence even if observed-time CIFs are coherent."""
+    evaluator = CompetingRisksEvaluator(*predictions)
+    original = evaluator.pred_cifs
+    updated = original.copy()
+    updated[0, :, -1] = 0.75
+    evaluator.pred_cifs = updated
+
+    message = "CIFs across causes must sum to at most one"
+    for source in ("terminal", "proportional", original[..., -1]):
+        with pytest.raises(ValueError, match=message):
+            evaluator.cr_d_calibration(pred_event_probs=source)
+    with pytest.raises(ValueError, match=message):
+        evaluator.plot_survival_curves(0)
+
+    evaluator.pred_cifs = original
+    assert np.isfinite(evaluator.cr_d_calibration())
+
+
 @pytest.mark.parametrize(
     "change, match",
     [
@@ -240,7 +284,6 @@ def test_invalid_event_probability_source(
         ("negative_cif", "probabilities in"),
         ("infinite_cif", "probabilities in"),
         ("decreasing_cif", "nondecreasing"),
-        ("excess_mass", "sum to at most one"),
         ("interpolation", "interpolation must be"),
     ],
 )
@@ -285,8 +328,6 @@ def test_invalid_curve_inputs(predictions, change, match):
         cifs[0, 0, 0] = np.inf
     elif change == "decreasing_cif":
         cifs[0, 0, 1] = 0.9
-    elif change == "excess_mass":
-        cifs[0, :, -1] = 0.75
     else:
         interpolation = "cubic"
     with pytest.raises(ValueError, match=match):
@@ -693,7 +734,7 @@ def test_prediction_inputs_cannot_be_edited_in_place(predictions):
     [
         ("pred_cifs", np.zeros((2, 2, 3))),
         ("pred_cifs", np.zeros((3, 1, 3))),
-        ("pred_cifs", np.full((3, 2, 3), 0.75)),
+        ("pred_cifs", np.full((3, 2, 3), 1.1)),
         ("pred_cifs", np.full((3, 2, 3), np.inf)),
         ("time_coordinates", [0, 0, 4]),
         ("time_coordinates", [0, 1, 3]),

@@ -76,8 +76,9 @@ class CompetingRisksEvaluator(_WithCensoringModel):
         ----------
         pred_cifs : NumericArrayLike, shape (n_samples, n_causes, n_time_points)
             Nondecreasing cumulative incidence curves in [0, 1]. Cause k is
-            stored at index k - 1 on the second axis. CIFs across causes must
-            sum to at most one at every time point.
+            stored at index k - 1 on the second axis. Only CR-D-calibration
+            and overall survival plotting require the CIFs across causes to
+            sum to at most one for each subject.
         time_coordinates : NumericArrayLike, shape (n_time_points,)
             Finite, non-negative, strictly increasing times shared by all
             curves. At least two points are required. If the grid starts
@@ -129,7 +130,7 @@ class CompetingRisksEvaluator(_WithCensoringModel):
         Parameters
         ----------
         pred_cifs : NumericArrayLike, shape (n_samples, n_causes, n_time_points)
-            Nondecreasing CIFs in [0, 1], summing to at most one across causes.
+            Nondecreasing CIFs in [0, 1], validated separately for each cause.
         time_coordinates : NumericArrayLike, shape (n_time_points,)
             Finite, non-negative, strictly increasing times covering the test
             outcomes. A zero point is prepended
@@ -171,8 +172,6 @@ class CompetingRisksEvaluator(_WithCensoringModel):
             )
         if np.any(np.diff(pred_cifs, axis=2) < 0):
             raise ValueError("CIF curves must be nondecreasing.")
-        if np.any(pred_cifs.sum(axis=1) > 1 + 1e-6):
-            raise ValueError("CIFs across causes must sum to at most one.")
         pred_cifs, time_coordinates = zero_padding(
             pred_cifs, time_coordinates, initial_value=0.0
         )
@@ -1224,6 +1223,9 @@ class CompetingRisksEvaluator(_WithCensoringModel):
         """
         Calculate CR-D-calibration from interpolated CIF predictions.
 
+        Each subject's CIFs must sum to at most one across causes before
+        any proportional redistribution or use of explicit event probabilities.
+
         CR-D-calibration follows [1]_. The ``sum`` reduction matches the
         paper's definition; ``mean`` and ``max`` provide alternative reductions.
 
@@ -1270,6 +1272,7 @@ class CompetingRisksEvaluator(_WithCensoringModel):
            and Statistics, Proceedings of Machine Learning Research, 300, 1837-1845.
            https://proceedings.mlr.press/v300/alberge26a.html
         """
+        self._check_joint_cifs()
         final_cifs = self.pred_cifs[..., -1]
         if isinstance(pred_event_probs, str):
             if pred_event_probs == "terminal":
@@ -1534,6 +1537,8 @@ class CompetingRisksEvaluator(_WithCensoringModel):
         """
         Plot overall event-free survival, 1 minus the sum of cause-specific CIFs.
 
+        Each subject's CIFs must sum to at most one across causes.
+
         Parameters
         ----------
         curve_indices : int or list of int
@@ -1555,6 +1560,7 @@ class CompetingRisksEvaluator(_WithCensoringModel):
             Figure and axes, without displaying the plot. Predictions are
             connected on their stored grid without extrapolation.
         """
+        self._check_joint_cifs()
         indices = _validate_plot_indices(curve_indices, self.pred_cifs.shape[0])
         survs = np.clip(1 - self.pred_cifs[indices].sum(axis=1, dtype=float), 0, 1)
         return _plot_curves(
@@ -1586,6 +1592,12 @@ class CompetingRisksEvaluator(_WithCensoringModel):
             or not 1 <= event_of_interest <= self.pred_cifs.shape[1]
         ):
             raise ValueError("event_of_interest must be an integer from 1 to n_causes.")
+
+    def _check_joint_cifs(self) -> None:
+        """Require a coherent joint competing-risks distribution."""
+        # Nondecreasing CIFs reach their largest sum at the final time.
+        if np.any(self.pred_cifs[..., -1].sum(axis=1, dtype=float) > 1 + 1e-6):
+            raise ValueError("CIFs across causes must sum to at most one.")
 
     def _integrated_brier_score(
         self,
