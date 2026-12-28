@@ -1,5 +1,12 @@
 # CHANGELOG
 
+## Unreleased
+
+- Fix PCHIP median survival prediction in `predict_median_st` for closely spaced
+  `float32` times.
+- Fix `SurvivalEvaluator.km_calibration()` so shared and equivalent per-subject
+  time grids give consistent scores.
+
 ## 2026-12-26: Version 0.10.2
 
 - Add `pred_event_probs="proportional"` to `CompetingRisksEvaluator.cr_d_calibration()`
