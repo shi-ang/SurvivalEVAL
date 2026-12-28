@@ -1,6 +1,6 @@
 # CHANGELOG
 
-## Unreleased
+## 2026-12-28: Version 0.10.3
 
 - Allow independently predicted CIFs to sum above one for cause-specific
   metrics, AJ calibration, and CIF plots. CR-D-calibration and overall
@@ -8,7 +8,8 @@
 - Fix PCHIP median survival prediction in `predict_median_st` for closely spaced
   `float32` times.
 - Fix `SurvivalEvaluator.km_calibration()` so shared and equivalent per-subject
-  time grids give consistent scores.
+  time grids give consistent scores. On shared grids, `batch_size` limits
+  how many subjects are evaluated at once (default 256).
 
 ## 2026-12-26: Version 0.10.2
 
